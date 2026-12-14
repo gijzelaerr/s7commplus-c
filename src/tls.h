@@ -27,6 +27,8 @@ s7commplus_status s7cp_tls_write(s7cp_tls *tls, s7cp_transport *transport, const
                                  int64_t deadline_ms);
 /* Read what plaintext the next records give and append it to `out`; at least one byte. */
 s7commplus_status s7cp_tls_read(s7cp_tls *tls, s7cp_transport *transport, s7cp_buf *out, int64_t deadline_ms);
+/* Whether decrypted or undecrypted bytes from the PLC wait inside the TLS layer. */
+int s7cp_tls_pending(s7cp_tls *tls);
 /* The OMS secret: the RFC 8446 exporter with label EXPERIMENTAL_OMS, empty context, 32 bytes. */
 s7commplus_status s7cp_tls_oms_secret(s7cp_tls *tls, uint8_t out[32]);
 /* The SHA-256 of the peer certificate. */

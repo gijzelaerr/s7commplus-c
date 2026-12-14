@@ -1,3 +1,5 @@
+/* The checks must run in release builds too. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>

@@ -15,6 +15,7 @@
 #include <stdint.h>
 
 #include "s7commplus/legitimation.h"
+#include "s7commplus/notification.h"
 #include "s7commplus/pvalue.h"
 #include "s7commplus/status.h"
 #include "s7commplus/typeinfo.h"
@@ -169,6 +170,83 @@ uint32_t s7commplus_program_object_number(const s7commplus_program_object *objec
  * information, as the reference's browse(): names, access sequences for symbolic reads,
  * datatypes and offsets. Free with s7commplus_variables_free. */
 s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variable **variables, size_t *count);
+
+/* --- Data subscriptions (experimental, as in the reference) ---
+ *
+ * The PLC pushes the subscribed items' values: an initial notification, then one per
+ * cycle in which a value changed. Notifications are read with
+ * s7commplus_client_receive_notification; those that arrive while a request waits for its
+ * reply are queued. */
+
+typedef struct s7commplus_subscription_item {
+    uint32_t access_area;   /* e.g. 0x8A0E0001 for DB 1, 0x52 for the M area */
+    const uint32_t *lids;   /* the LID path, at least one */
+    size_t lid_count;
+    int has_access_sub_area;
+    uint32_t access_sub_area; /* default: 2550 (DB value actual) for a DB, else 3736 */
+    uint32_t symbol_crc;      /* 0, as the reference sends for named reads */
+    uint32_t reference_id;    /* 0: the item's 1-based position */
+} s7commplus_subscription_item;
+
+/* Parse a browse access sequence ("8A0E0007.A.2": hex area, then hex LIDs) into `area` and
+ * at most `capacity` LIDs. */
+s7commplus_status s7commplus_parse_access_sequence(const char *text, uint32_t *area, uint32_t *lids, size_t capacity,
+                                                   size_t *lid_count);
+
+typedef struct s7commplus_subscription_options {
+    uint32_t cycle_ms;  /* sampling cycle, default 100 */
+    int credit_limit;   /* notifications the PLC may send before more credit, -1 unlimited, default 10 */
+    unsigned credit_step; /* credits granted before a finite limit runs out, default 5 */
+    size_t queue_size;  /* notifications kept per subscription, default 100 */
+} s7commplus_subscription_options;
+
+void s7commplus_subscription_options_init(s7commplus_subscription_options *options);
+
+/* Create a data subscription in the session's subscription container; NULL options take
+ * the defaults. */
+s7commplus_status s7commplus_client_create_subscription(s7commplus_client *client,
+                                                        const s7commplus_subscription_item *items, size_t count,
+                                                        const s7commplus_subscription_options *options,
+                                                        uint32_t *subscription_id);
+/* Delete one data subscription; the session's others keep running. */
+s7commplus_status s7commplus_client_delete_subscription(s7commplus_client *client, uint32_t subscription_id);
+
+/* The next notification of `subscription_id` (0: of any data subscription), waiting at most
+ * `timeout_ms` (negative: the connect timeout). S7COMMPLUS_ERR_TIMEOUT when none came; the
+ * session stays usable unless a frame was cut off part-way. Free the result with
+ * s7commplus_notification_free. Notifications whose change counter is not the
+ * subscription's are dropped, and credit is granted as the reference does. */
+s7commplus_status s7commplus_client_receive_notification(s7commplus_client *client, uint32_t subscription_id,
+                                                         int timeout_ms, s7commplus_notification **notification);
+
+typedef struct s7commplus_subscription_diagnostics {
+    size_t queued_notifications;
+    size_t dropped_notifications;  /* queue overflows and stale change counters */
+    uint64_t missed_sequence_updates; /* gaps in the sequence numbers */
+} s7commplus_subscription_diagnostics;
+
+s7commplus_status s7commplus_client_subscription_diagnostics(s7commplus_client *client, uint32_t subscription_id,
+                                                             s7commplus_subscription_diagnostics *diagnostics);
+
+/* --- Alarms --- */
+
+/* Subscribe to alarm events. `language_ids` (Windows LCIDs; NULL for every language) asks
+ * for texts and `domains` (NULL for all) filters alarm domains. An S7-1200 refuses both: the
+ * request then leaves them out, and they must be NULL. credit_limit: -1 unlimited, or 0..255. */
+s7commplus_status s7commplus_client_create_alarm_subscription(s7commplus_client *client, const uint32_t *language_ids,
+                                                              size_t language_count, const uint16_t *domains,
+                                                              size_t domain_count, int credit_limit,
+                                                              uint32_t *subscription_id);
+s7commplus_status s7commplus_client_delete_alarm_subscription(s7commplus_client *client, uint32_t subscription_id);
+/* The next alarm notification, with texts filtered to `language_ids` (NULL for all). Free
+ * with s7commplus_alarm_notification_free. */
+s7commplus_status s7commplus_client_receive_alarm_notification(s7commplus_client *client, const uint32_t *language_ids,
+                                                               size_t language_count, int timeout_ms,
+                                                               s7commplus_alarm_notification **notification);
+/* The PLC's active alarms (an EXPLORE of the alarm subsystem); no subscription needed. Free
+ * with s7commplus_alarms_free. */
+s7commplus_status s7commplus_client_read_alarms(s7commplus_client *client, const uint32_t *language_ids,
+                                                size_t language_count, s7commplus_alarms **alarms);
 
 #ifdef __cplusplus
 }

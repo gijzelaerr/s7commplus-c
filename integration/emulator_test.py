@@ -8,6 +8,10 @@ built without TLS skips them. Each case starts its own emulator on a free port.
 The browse case compares the CLI's tag list with the Python client's browse() on the same
 emulator. With --fixtures (the tests/fixtures directory of an s7commplus checkout) it also
 serves the type information captured from an S7-1500 (s7_1500_db_alltypes_std.py).
+
+The subscription case drives one CLI session (`session`, commands on standard input) while
+it changes the emulator's data, as s7commplus tests/test_emulator_subscriptions.py does
+with the Python client.
 """
 
 from __future__ import annotations
@@ -16,9 +20,12 @@ import datetime
 import importlib.util
 import ipaddress
 import os
+import queue
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -307,6 +314,117 @@ def case_browse() -> None:
         server.stop()
 
 
+class Session:
+    """One `s7commplus-cli ... session`: a command per line, its output lines back."""
+
+    def __init__(self, port: int, tls: list[str] | None = None) -> None:
+        command = [CLI, *(tls or []), "127.0.0.1", str(port), "session"]
+        self.process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1
+        )
+        self.lines: queue.Queue[str] = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        assert self.process.stdout is not None
+        for line in self.process.stdout:
+            self.lines.put(line.rstrip("\n"))
+
+    def send(self, line: str, answers: int = 1) -> list[str]:
+        assert self.process.stdin is not None
+        self.process.stdin.write(line + "\n")
+        self.process.stdin.flush()
+        try:
+            return [self.lines.get(timeout=TIMEOUT) for _ in range(answers)]
+        except queue.Empty:
+            raise AssertionError(f"no answer to {line!r}") from None
+
+    def close(self) -> str:
+        assert self.process.stdin is not None
+        self.process.stdin.close()
+        _, errors = self.process.communicate(timeout=TIMEOUT)
+        assert self.process.returncode == 0, errors
+        return errors
+
+
+def notification(line: str) -> tuple[int, int, dict[int, str], dict[int, int]]:
+    """(credit tick, sequence, values, errors) of a `receive` line."""
+    _, tick, sequence, _, _, values, errors = line.split(":")
+    parse = lambda text: dict(item.split("=") for item in text.split(",")) if text else {}  # noqa: E731
+    return (
+        int(tick),
+        int(sequence),
+        {int(k): v for k, v in parse(values).items()},
+        {int(k): int(v) for k, v in parse(errors).items()},
+    )
+
+
+def check_subscriptions(port: int, db: object, tls: list[str] | None = None) -> None:
+    write = getattr(db, "write")
+    write(0, bytes(16))
+    session = Session(port, tls)
+    try:
+        count = "8A0E0001.2=7"  # DB1.Count, an Int at byte 0
+        blob = "8A0E0001.3.4.2"  # bytes 4..5 of DB1 as a ClassicBlob range
+        subscription = session.send(f"subscribe --cycle 20 {count} {blob}")[0]
+        assert subscription.isdigit(), subscription
+        tick, sequence, values, errors = notification(session.send(f"receive {subscription} 3000")[0])
+        assert (sequence, values, errors) == (1, {7: "0000", 2: "0000"}, {}), (sequence, values)
+        # Only the item that changed is sent.
+        write(0, struct.pack(">h", -2))
+        _, sequence, values, _ = notification(session.send(f"receive {subscription} 3000")[0])
+        assert (sequence, values) == (2, {7: "fffe"}), (sequence, values)
+        # Past the credit limit of 10 the client grants more credit, without a reply.
+        for value in range(12):
+            write(4, bytes([0x10, value]))
+            tick, _, values, _ = notification(session.send(f"receive {subscription} 3000")[0])
+            assert values == {2: f"10{value:02x}"}, values
+        assert tick == 14, tick
+        assert session.send("read 1 0 2") == ["fffe"]  # the session still answers
+        assert session.send(f"diagnostics {subscription}") == ["queued 0 dropped 0 missed 0"]
+        assert session.send(f"unsubscribe {subscription}") == ["ok"]
+        write(0, b"\x00\x07")
+        assert session.send("receive 0 300", 2) == ["timeout", "error 1"]
+        # The container stays: a new subscription starts with the current values.
+        second = session.send(f"subscribe --cycle 20 {count}")[0]
+        assert notification(session.send(f"receive {second} 3000")[0])[2] == {7: "0007"}
+        # An item the emulator cannot serve (DB9 does not exist) comes as an error.
+        third = session.send(f"subscribe --cycle 20 {count} 8A0E0009.2")[0]
+        _, _, values, errors = notification(session.send(f"receive {third} 3000")[0])
+        assert values == {7: "0007"} and errors == {2: 0x13}, (values, errors)
+        # The emulator refuses alarm subscriptions; data subscriptions keep working.
+        assert session.send("alarm-subscribe") == ["error 1"]
+        write(0, b"\x00\x08")
+        assert notification(session.send(f"receive {second} 3000")[0])[2] == {7: "0008"}
+        # The emulator's alarm subsystem has no active alarm.
+        assert session.send("alarms") == ["0"]
+    finally:
+        errors = session.close()
+    assert "Alarm subscription failed" in errors, errors
+
+
+def case_subscriptions() -> None:
+    server = Server()
+    db = server.register_symbolic_db(1, bytearray(16), 0x90000001, b"", {(2,): ("Int", 0, 0)})
+    server.start(host="127.0.0.1", port=0)
+    try:
+        check_subscriptions(server.port, db)
+    finally:
+        server.stop()
+    if not tls_available():
+        return
+    # V2 over TLS: requests and the credit SetVariable carry IntegrityIds.
+    with tempfile.TemporaryDirectory() as directory:
+        cert, key, _ = certificates(Path(directory))
+        server = Server(protocol_version=ProtocolVersion.V2)
+        db = server.register_symbolic_db(1, bytearray(16), 0x90000001, b"", {(2,): ("Int", 0, 0)})
+        server.start(host="127.0.0.1", port=0, use_tls=True, tls_cert=cert, tls_key=key)
+        try:
+            check_subscriptions(server.port, db, tls=["--tls"])
+        finally:
+            server.stop()
+
+
 def main() -> int:
     global CLI, EXAMPLE, FIXTURES
     arguments = sys.argv[1:]
@@ -318,7 +436,11 @@ def main() -> int:
         return 2
     CLI = arguments[0]
     EXAMPLE = arguments[1] if len(arguments) == 2 else ""
-    cases: list[tuple[str, Callable[[], None]]] = [("V1", case_v1), ("browse", case_browse)]
+    cases: list[tuple[str, Callable[[], None]]] = [
+        ("V1", case_v1),
+        ("browse", case_browse),
+        ("subscriptions", case_subscriptions),
+    ]
     if tls_available():
         cases.append(("V2 over TLS", case_v2_tls))
         cases.append(("legitimation", case_legitimation))

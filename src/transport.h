@@ -37,6 +37,9 @@ s7commplus_status s7cp_transport_connect(s7cp_transport *transport, const char *
 s7commplus_status s7cp_transport_send(s7cp_transport *transport, const uint8_t *data, size_t size, int64_t deadline_ms);
 /* Receive one COTP data TPDU and append its user data to `out`. */
 s7commplus_status s7cp_transport_recv(s7cp_transport *transport, s7cp_buf *out, int64_t deadline_ms);
+/* Wait until the socket has bytes to read: OK, or S7COMMPLUS_ERR_TIMEOUT at the deadline
+ * (nothing is read either way). */
+s7commplus_status s7cp_transport_wait_readable(s7cp_transport *transport, int64_t deadline_ms);
 /* Send a COTP disconnect request (best effort) and close the socket. */
 void s7cp_transport_close(s7cp_transport *transport);
 

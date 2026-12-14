@@ -6,7 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/buffer.h"
+#include "../src/notification_internal.h"
 #include "s7commplus/legitimation.h"
+#include "s7commplus/notification.h"
 #include "s7commplus/pvalue.h"
 #include "s7commplus/typeinfo.h"
 #include "s7commplus/vlq.h"
@@ -16,6 +19,67 @@ static int hex_value(char c) {
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return -1;
+}
+
+typedef struct entry {
+    uint32_t reference;
+    size_t index; /* of the item that set it last */
+} entry;
+
+/* Set `reference` to item `index`, as a Python dictionary assignment keeps the last. */
+static void assign(entry *entries, size_t *count, uint32_t reference, size_t index) {
+    for (size_t at = 0; at < *count; at++) {
+        if (entries[at].reference == reference) {
+            entries[at].index = index;
+            return;
+        }
+    }
+    entries[*count].reference = reference;
+    entries[*count].index = index;
+    (*count)++;
+}
+
+static int by_reference(const void *a, const void *b) {
+    uint32_t left = ((const entry *)a)->reference, right = ((const entry *)b)->reference;
+    return left < right ? -1 : left > right;
+}
+
+static int print_notification(const uint8_t *buffer, size_t size) {
+    s7commplus_notification *n;
+    size_t consumed;
+    if (s7commplus_decode_notification(buffer, size, &n, &consumed) != S7COMMPLUS_OK) return 0;
+    entry *values = calloc(n->item_count + 1, sizeof *values), *errors = calloc(n->item_count + 1, sizeof *errors);
+    size_t value_count = 0, error_count = 0;
+    if (values == NULL || errors == NULL) exit(1);
+    for (size_t i = 0; i < n->item_count; i++) {
+        uint8_t status = n->items[i].status;
+        if (status == S7COMMPLUS_ITEM_VALUE || status == S7COMMPLUS_ITEM_VALUE_VLQ) {
+            assign(values, &value_count, n->items[i].reference, i);
+        } else {
+            assign(errors, &error_count, n->items[i].reference, i);
+        }
+    }
+    qsort(values, value_count, sizeof *values, by_reference);
+    qsort(errors, error_count, sizeof *errors, by_reference);
+    printf("ok %" PRIu32 ":%u:%" PRIu32 ":", n->subscription_id, n->credit_tick, n->sequence_number);
+    if (n->has_timestamp) printf("%" PRIu64, n->timestamp_us);
+    else putchar('-');
+    printf(":%u:", n->change_counter);
+    for (size_t i = 0; i < value_count; i++) {
+        const s7commplus_notification_item *item = &n->items[values[i].index];
+        printf("%s%" PRIu32 "=", i ? "," : "", item->reference);
+        for (size_t j = 0; j < item->value_size; j++) printf("%02x", item->value[j]);
+    }
+    putchar(':');
+    for (size_t i = 0; i < error_count; i++) {
+        const s7commplus_notification_item *item = &n->items[errors[i].index];
+        printf("%s%" PRIu32 "=%u", i ? "," : "", item->reference, item->status);
+    }
+    printf(" %zu\n", consumed);
+    free(values);
+    free(errors);
+    s7commplus_notification_free(n);
+    return 1;
 }
 
 static void answer(char *line, uint8_t *buffer) {
@@ -121,6 +185,17 @@ static void answer(char *line, uint8_t *buffer) {
             free(names);
             return;
         }
+    } else if (strcmp(line, "notification") == 0) {
+        if (print_notification(buffer, size)) return;
+    } else if (strcmp(line, "alarm") == 0) {
+        s7cp_buf text;
+        s7cp_buf_init(&text);
+        if (s7cp_alarm_oracle_text(buffer, size, &text) == S7COMMPLUS_OK && !text.failed) {
+            printf("ok %.*s %zu\n", (int)text.size, (const char *)text.data, size);
+            s7cp_buf_free(&text);
+            return;
+        }
+        s7cp_buf_free(&text);
     } else if (strcmp(line, "i64") == 0) {
         int64_t value;
         if (s7commplus_vlq_decode_i64(buffer, size, &value, &consumed) == S7COMMPLUS_OK) {

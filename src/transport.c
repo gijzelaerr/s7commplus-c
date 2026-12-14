@@ -329,6 +329,13 @@ s7commplus_status s7cp_transport_recv(s7cp_transport *transport, s7cp_buf *out, 
     return status;
 }
 
+s7commplus_status s7cp_transport_wait_readable(s7cp_transport *transport, int64_t deadline_ms) {
+    if (!transport->connected) return S7COMMPLUS_ERR_NOT_CONNECTED;
+    int ready = wait_socket(transport->fd, 0, deadline_ms);
+    if (ready < 0) return S7COMMPLUS_ERR_IO;
+    return ready ? S7COMMPLUS_OK : S7COMMPLUS_ERR_TIMEOUT;
+}
+
 void s7cp_transport_close(s7cp_transport *transport) {
     if (transport->fd == S7CP_INVALID_SOCKET) {
         transport->connected = 0;
