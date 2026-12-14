@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "s7commplus/legitimation.hpp"
 #include "s7commplus/pvalue.hpp"
 #include "s7commplus/vlq.hpp"
 
@@ -63,6 +64,21 @@ std::string answer(const std::string& line) {
             }
             out << ' ' << decoded.consumed;
             return out.str();
+        }
+        if (kind == "challenge") {
+            std::ostringstream out;
+            out << "ok ";
+            for (std::uint8_t byte : s7commplus::decode_legitimation_challenge(data.data(), data.size())) {
+                static const char digits[] = "0123456789abcdef";
+                out << digits[byte >> 4] << digits[byte & 15];
+            }
+            out << " 0";
+            return out.str();
+        }
+        if (kind == "level") return "ok " + std::to_string(s7commplus::decode_protection_level(data.data(), data.size())) + " 0";
+        if (kind == "mode") {
+            auto mode = s7commplus::session_version_legitimation_mode(data.data(), data.size());
+            return std::string("ok ") + s7commplus::legitimation_mode_name(mode) + " 0";
         }
     } catch (const s7commplus::DecodeError&) {
     }

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -39,6 +40,8 @@ struct ConnectOptions {
     std::string tls_cert_file;
     std::string tls_key_file;
     std::string tls_cert_fingerprint;  // hex SHA-256 of the PLC certificate
+    std::optional<std::string> password;  // over TLS: legitimate with it after connecting
+    std::string username;                 // with password: a UMAC user (new exchange only)
 };
 
 // One region of a multi-item read or write: for a read, size `data` to the bytes to read;
@@ -75,8 +78,17 @@ public:
         c.tls_cert_file = optional(options.tls_cert_file);
         c.tls_key_file = optional(options.tls_key_file);
         c.tls_cert_fingerprint = optional(options.tls_cert_fingerprint);
+        c.password = options.password ? options.password->c_str() : nullptr;
+        c.username = optional(options.username);
         check(s7commplus_client_connect(get(), &c));
     }
+    // Password legitimation (TLS only); throws Error with S7COMMPLUS_ERR_AUTH when the PLC
+    // refuses the password.
+    void authenticate(const std::string& password, const std::string& username = {}) {
+        check(s7commplus_client_authenticate(get(), password.c_str(), username.c_str()));
+    }
+    // The effective protection level (S7COMMPLUS_ACCESS_*), or -1 when unknown.
+    long protection_level() const noexcept { return s7commplus_client_protection_level(client_.get()); }
     void disconnect() noexcept { s7commplus_client_disconnect(get()); }
 
     bool connected() const noexcept { return s7commplus_client_connected(client_.get()) != 0; }

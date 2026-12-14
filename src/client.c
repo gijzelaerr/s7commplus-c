@@ -6,6 +6,8 @@
 #include <string.h>
 
 #include "buffer.h"
+#include "crypto.h"
+#include "s7commplus/legitimation.h"
 #include "codec.h"
 #include "tls.h"
 #include "transport.h"
@@ -40,6 +42,11 @@ struct s7commplus_client {
     size_t max_items;
     size_t max_request_bytes;
     uint64_t last_return_value;
+    uint16_t last_reply_function;
+    int has_protection_level;
+    uint32_t protection_level;
+    int has_oms_secret; /* the OMS secret as the new legitimation rolls it */
+    uint8_t oms_secret[32];
     char error[256];
 };
 
@@ -92,6 +99,10 @@ static void reset_session(s7commplus_client *client) {
     client->session_version = NULL;
     client->session_version_size = 0;
     client->device[0] = '\0';
+    client->has_protection_level = 0;
+    client->protection_level = 0;
+    s7cp_wipe(client->oms_secret, sizeof client->oms_secret);
+    client->has_oms_secret = 0;
 }
 
 /* Close without a DeleteObject: after a timeout or an integrity failure the stream can no
@@ -119,6 +130,9 @@ int s7commplus_client_tls_active(const s7commplus_client *client) { return clien
 const char *s7commplus_client_device_string(const s7commplus_client *client) { return client->device; }
 const char *s7commplus_client_last_error(const s7commplus_client *client) { return client->error; }
 uint64_t s7commplus_client_last_return_value(const s7commplus_client *client) { return client->last_return_value; }
+long s7commplus_client_protection_level(const s7commplus_client *client) {
+    return s7commplus_client_connected(client) && client->has_protection_level ? (long)client->protection_level : -1;
+}
 void s7commplus_free(void *memory) { free(memory); }
 
 void s7commplus_client_set_batch_limits(s7commplus_client *client, size_t max_items, size_t max_request_bytes) {
@@ -278,6 +292,7 @@ static s7commplus_status receive_reply(s7commplus_client *client, uint16_t funct
             abandon(client);
             return fail(client, S7COMMPLUS_ERR_PROTOCOL, "reply function 0x%04x, expected 0x%04x", got_function, function);
         }
+        client->last_reply_function = got_function;
         return S7COMMPLUS_OK;
     }
 }
@@ -457,8 +472,9 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
         }
         memcpy(client->session_version, created.session_version, created.session_version_size);
         client->session_version_size = created.session_version_size;
-        const uint8_t *device;
-        size_t device_size = s7cp_session_version_string(client->session_version, client->session_version_size, &device);
+        const uint8_t *device = NULL;
+        size_t device_size = 0;
+        s7commplus_session_version_string(client->session_version, client->session_version_size, &device, &device_size);
         if (device_size >= sizeof client->device) device_size = sizeof client->device - 1;
         memcpy(client->device, device_size ? (const char *)device : "", device_size);
         client->device[device_size] = '\0';
@@ -500,6 +516,182 @@ done:
     return status;
 }
 
+/* --- The protection level and legitimation --- */
+
+/* Read the session's effective protection level. A PLC that does not report one leaves it
+ * unknown; only a lost connection fails. */
+static s7commplus_status read_protection_level(s7commplus_client *client) {
+    s7cp_buf payload, reply;
+    s7cp_buf_init(&payload);
+    s7cp_buf_init(&reply);
+    client->has_protection_level = 0;
+    s7cp_encode_get_var_substreamed(&payload, client->session_id, S7CP_ID_EFFECTIVE_PROTECTION_LEVEL);
+    s7commplus_status status = request(client, S7CP_FN_GET_VAR_SUBSTREAMED, &payload, 4, &reply);
+    if (status == S7COMMPLUS_OK) {
+        uint64_t return_value = 0;
+        if (client->last_reply_function == S7CP_FN_GET_VAR_SUBSTREAMED &&
+            s7commplus_decode_protection_level(reply.data, reply.size, &client->protection_level, &return_value) ==
+                S7COMMPLUS_OK) {
+            client->has_protection_level = 1;
+        }
+    } else if (s7commplus_client_connected(client)) {
+        status = S7COMMPLUS_OK;
+    }
+    s7cp_buf_free(&payload);
+    s7cp_buf_free(&reply);
+    return status;
+}
+
+/* Check the reply to a legitimation SetVariable (s7commplus _check_legitimation_response). */
+static s7commplus_status check_legitimation_reply(s7commplus_client *client, const s7cp_buf *reply) {
+    if (client->last_reply_function == S7CP_FN_ERROR) {
+        return fail(client, S7COMMPLUS_ERR_PLC, "the PLC answered the legitimation with the generic error function");
+    }
+    uint64_t return_value;
+    size_t consumed;
+    if (s7commplus_vlq_decode_u64(reply->data, reply->size, &return_value, &consumed) != S7COMMPLUS_OK) {
+        return fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed legitimation reply");
+    }
+    client->last_return_value = return_value;
+    if (s7commplus_legitimation_credentials_refused(return_value)) {
+        return fail(client, S7COMMPLUS_ERR_AUTH, "the PLC refused the password (return value 0x%016llx)",
+                    (unsigned long long)return_value);
+    }
+    if (return_value & 0x8000u) {
+        return fail(client, S7COMMPLUS_ERR_PLC, "the PLC refused the legitimation (return value 0x%016llx)",
+                    (unsigned long long)return_value);
+    }
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_client_authenticate(s7commplus_client *client, const char *password,
+                                                 const char *username) {
+    if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+    if (!client->tls_active) return fail(client, S7COMMPLUS_ERR_TLS, "legitimation needs TLS: connect with use_tls");
+    if (!client->has_protection_level) {
+        return fail(client, S7COMMPLUS_ERR_UNSUPPORTED,
+                    "the PLC reports no protection level, so a legitimation cannot be verified");
+    }
+    uint32_t level_before = client->protection_level;
+    if (level_before <= S7COMMPLUS_ACCESS_FULL) return S7COMMPLUS_OK;
+    if (password == NULL || password[0] == '\0') return S7COMMPLUS_OK;
+    const char *user = username != NULL ? username : "";
+    s7commplus_legitimation_mode mode =
+        s7commplus_session_version_legitimation_mode(client->session_version, client->session_version_size);
+    if (mode == S7COMMPLUS_LEGITIMATION_NONE) {
+        return fail(client, S7COMMPLUS_ERR_UNSUPPORTED, "the PLC firmware does not support legitimation");
+    }
+    if (mode == S7COMMPLUS_LEGITIMATION_LEGACY && user[0] != '\0') {
+        /* The legacy answer has no place for a user name. */
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT,
+                    "the PLC firmware supports only the legacy legitimation, which has no user name");
+    }
+    if (mode == S7COMMPLUS_LEGITIMATION_NEW && !client->has_oms_secret) {
+        if (s7cp_tls_oms_secret(client->tls, client->oms_secret) != S7COMMPLUS_OK) {
+            return fail(client, S7COMMPLUS_ERR_TLS, "the TLS session gives no OMS exporter secret");
+        }
+        client->has_oms_secret = 1;
+    }
+
+    s7cp_buf payload, reply, value;
+    s7cp_buf_init(&payload);
+    s7cp_buf_init(&reply);
+    s7cp_buf_init(&value);
+    uint8_t *response = NULL;
+    size_t response_size = 0;
+    uint8_t legacy[20];
+    s7cp_encode_get_var_substreamed(&payload, client->session_id, S7CP_ID_SERVER_SESSION_REQUEST);
+    s7commplus_status status = request(client, S7CP_FN_GET_VAR_SUBSTREAMED, &payload, 4, &reply);
+    if (status != S7COMMPLUS_OK) goto done;
+    const uint8_t *challenge;
+    size_t challenge_size;
+    uint64_t return_value = 0;
+    status = s7commplus_decode_legitimation_challenge(reply.data, reply.size, &challenge, &challenge_size,
+                                                      &return_value);
+    if (status == S7COMMPLUS_ERR_PLC) {
+        client->last_return_value = return_value;
+        status = fail(client, S7COMMPLUS_ERR_PLC, "the PLC gave no legitimation challenge (return value 0x%016llx)",
+                      (unsigned long long)return_value);
+        goto done;
+    }
+    if (status != S7COMMPLUS_OK || client->last_reply_function != S7CP_FN_GET_VAR_SUBSTREAMED) {
+        status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed legitimation challenge reply");
+        goto done;
+    }
+    uint32_t address;
+    if (mode == S7COMMPLUS_LEGITIMATION_LEGACY) {
+        if (s7commplus_legacy_legitimation_response(password, challenge, challenge_size, legacy) != S7COMMPLUS_OK) {
+            status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "unexpected legacy challenge length %zu", challenge_size);
+            goto done;
+        }
+        s7cp_buf_u8(&value, 0x10);
+        s7cp_buf_u8(&value, S7COMMPLUS_DT_USINT);
+        s7cp_buf_vlq_u32(&value, sizeof legacy);
+        s7cp_buf_append(&value, legacy, sizeof legacy);
+        address = S7CP_ID_SERVER_SESSION_RESPONSE;
+    } else {
+        if (challenge_size < 16) {
+            status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "unexpected new-mode challenge length %zu", challenge_size);
+            goto done;
+        }
+        response_size = s7commplus_new_legitimation_response(password, user, challenge, challenge_size,
+                                                             client->oms_secret, NULL, 0);
+        response = response_size ? malloc(response_size) : NULL;
+        if (response == NULL) {
+            status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+            goto done;
+        }
+        s7commplus_new_legitimation_response(password, user, challenge, challenge_size, client->oms_secret, response,
+                                             response_size);
+        s7cp_buf_u8(&value, 0x00);
+        s7cp_buf_u8(&value, S7COMMPLUS_DT_BLOB);
+        s7cp_buf_u8(&value, 0x00);
+        s7cp_buf_vlq_u32(&value, (uint32_t)response_size);
+        s7cp_buf_append(&value, response, response_size);
+        address = S7CP_ID_LEGITIMATE;
+    }
+    if (value.failed) {
+        status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+        goto done;
+    }
+    s7cp_buf_clear(&payload);
+    s7cp_encode_set_variable(&payload, client->session_id, address, value.data, value.size);
+    status = request(client, S7CP_FN_SET_VARIABLE, &payload, 4, &reply);
+    if (status != S7COMMPLUS_OK) goto done;
+    if (mode == S7COMMPLUS_LEGITIMATION_NEW) {
+        /* The PLC rolls the key with every attempt; follow it so that another attempt on
+         * this session encrypts with the same key. */
+        uint8_t rolled[32];
+        s7cp_sha256(client->oms_secret, sizeof client->oms_secret, rolled);
+        memcpy(client->oms_secret, rolled, sizeof rolled);
+        s7cp_wipe(rolled, sizeof rolled);
+    }
+    status = check_legitimation_reply(client, &reply);
+    if (status != S7COMMPLUS_OK) goto done;
+    /* The protection level read afterwards is what verifies the outcome. */
+    status = read_protection_level(client);
+    if (status != S7COMMPLUS_OK) goto done;
+    if (!client->has_protection_level) {
+        status = fail(client, S7COMMPLUS_ERR_PROTOCOL,
+                      "the legitimation outcome is unverifiable: the PLC stopped reporting its protection level");
+    } else if (client->protection_level >= level_before) {
+        status = fail(client, S7COMMPLUS_ERR_AUTH, "the PLC refused the password: protection level stays %u",
+                      (unsigned)client->protection_level);
+    }
+done:
+    s7cp_wipe(legacy, sizeof legacy);
+    if (response != NULL) {
+        s7cp_wipe(response, response_size);
+        free(response);
+    }
+    if (value.data != NULL) s7cp_wipe(value.data, value.size);
+    if (payload.data != NULL) s7cp_wipe(payload.data, payload.size);
+    s7cp_buf_free(&payload);
+    s7cp_buf_free(&reply);
+    s7cp_buf_free(&value);
+    return status;
+}
+
 s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7commplus_connect_options *options) {
     if (options == NULL || options->host == NULL || options->host[0] == '\0') return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no host given");
     s7commplus_client_disconnect(client);
@@ -510,6 +702,10 @@ s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7c
     client->deadline_ms = s7cp_now_ms() + client->timeout_ms;
     s7commplus_status status = connect_session(client, options);
     client->deadline_ms = 0;
+    if (status == S7COMMPLUS_OK) status = read_protection_level(client);
+    if (status == S7COMMPLUS_OK && options->password != NULL && client->tls_active) {
+        status = s7commplus_client_authenticate(client, options->password, options->username);
+    }
     if (status != S7COMMPLUS_OK) {
         char error[sizeof client->error];
         memcpy(error, client->error, sizeof error);

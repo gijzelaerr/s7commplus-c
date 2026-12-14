@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "s7commplus/legitimation.h"
 #include "s7commplus/pvalue.h"
 #include "s7commplus/vlq.h"
 
@@ -72,6 +73,27 @@ static void answer(char *line, uint8_t *buffer) {
             printf(" %zu\n", consumed);
             return;
         }
+    } else if (strcmp(line, "challenge") == 0) {
+        const uint8_t *challenge;
+        size_t challenge_size;
+        uint64_t return_value;
+        if (s7commplus_decode_legitimation_challenge(buffer, size, &challenge, &challenge_size, &return_value) ==
+            S7COMMPLUS_OK) {
+            fputs("ok ", stdout);
+            for (size_t index = 0; index < challenge_size; index++) printf("%02x", challenge[index]);
+            puts(" 0");
+            return;
+        }
+    } else if (strcmp(line, "level") == 0) {
+        uint32_t level;
+        uint64_t return_value;
+        if (s7commplus_decode_protection_level(buffer, size, &level, &return_value) == S7COMMPLUS_OK) {
+            printf("ok %" PRIu32 " 0\n", level);
+            return;
+        }
+    } else if (strcmp(line, "mode") == 0) {
+        printf("ok %s 0\n", s7commplus_legitimation_mode_name(s7commplus_session_version_legitimation_mode(buffer, size)));
+        return;
     } else if (strcmp(line, "i64") == 0) {
         int64_t value;
         if (s7commplus_vlq_decode_i64(buffer, size, &value, &consumed) == S7COMMPLUS_OK) {

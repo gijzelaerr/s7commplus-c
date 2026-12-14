@@ -247,21 +247,6 @@ s7commplus_status s7cp_parse_create_object_reply(const uint8_t *body, size_t siz
     return S7COMMPLUS_OK;
 }
 
-size_t s7cp_session_version_string(const uint8_t *raw, size_t size, const uint8_t **text) {
-    static const uint8_t needle[2] = {0x82, 0x3f}; /* VLQ of 319 */
-    for (size_t index = 0; index + 4 <= size; index++) {
-        if (memcmp(raw + index, needle, 2) != 0 || raw[index + 3] != S7COMMPLUS_DT_WSTRING) continue;
-        uint32_t length;
-        size_t consumed;
-        size_t at = index + 4;
-        if (s7commplus_vlq_decode_u32(raw + at, size - at, &length, &consumed) != S7COMMPLUS_OK) continue;
-        if (length > size - at - consumed) continue;
-        *text = raw + at + consumed;
-        return length;
-    }
-    return 0;
-}
-
 uint32_t s7cp_encode_item_address(s7cp_buf *out, uint32_t area, uint32_t sub_area, const uint32_t *lids,
                                   size_t lid_count, uint32_t symbol_crc) {
     s7cp_buf_vlq_u32(out, symbol_crc);
@@ -408,6 +393,28 @@ s7commplus_status s7cp_parse_write_reply(const uint8_t *payload, size_t size, si
     if (is_partial_error(*return_value) && status == S7COMMPLUS_OK && error_count > 0) return S7COMMPLUS_ERR_PLC;
     for (size_t index = 0; index < count; index++) errors[index] = *return_value;
     return S7COMMPLUS_ERR_PLC;
+}
+
+void s7cp_encode_get_var_substreamed(s7cp_buf *out, uint32_t object_id, uint32_t address) {
+    s7cp_buf_u32(out, object_id);
+    s7cp_buf_u8(out, 0x20); /* an address array of one element */
+    s7cp_buf_u8(out, S7COMMPLUS_DT_UDINT);
+    s7cp_buf_vlq_u32(out, 1);
+    s7cp_buf_vlq_u32(out, address);
+    s7cp_encode_object_qualifier(out, S7CP_V2);
+    s7cp_buf_u16(out, 1);
+    s7cp_buf_u32(out, 0);
+}
+
+void s7cp_encode_set_variable(s7cp_buf *out, uint32_t object_id, uint32_t address, const uint8_t *value,
+                              size_t value_size) {
+    s7cp_buf_u32(out, object_id);
+    s7cp_buf_vlq_u32(out, 1);
+    s7cp_buf_vlq_u32(out, address);
+    s7cp_buf_append(out, value, value_size);
+    s7cp_encode_object_qualifier(out, S7CP_V2);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u32(out, 0);
 }
 
 void s7cp_encode_explore_request(s7cp_buf *out, uint32_t explore_id, const uint32_t *attributes, size_t count) {

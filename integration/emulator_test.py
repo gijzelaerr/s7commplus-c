@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 import ipaddress
+import os
 import subprocess
 import sys
 import tempfile
@@ -24,9 +25,19 @@ EXAMPLE = ""
 TIMEOUT = 30
 
 
-def run(port: int, *args: str, tls: list[str] | None = None, expect: int = 0) -> list[str]:
+def run(
+    port: int,
+    *args: str,
+    tls: list[str] | None = None,
+    expect: int = 0,
+    password: str | None = None,
+    stdin: str = "",
+) -> list[str]:
     command = [CLI, *(tls or []), "127.0.0.1", str(port), *args]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT)
+    env = {key: value for key, value in os.environ.items() if key != "S7COMMPLUS_PASSWORD"}
+    if password is not None:
+        env["S7COMMPLUS_PASSWORD"] = password
+    result = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT, env=env, input=stdin)
     if result.returncode != expect:
         raise AssertionError(
             f"{' '.join(command)} exited {result.returncode}, expected {expect}\n"
@@ -163,6 +174,59 @@ def case_v2_tls() -> None:
             server.stop()
 
 
+def case_legitimation() -> None:
+    """Password legitimation against an emulator that starts each session at HMI access (3)."""
+    with tempfile.TemporaryDirectory() as directory:
+        cert, key, _ = certificates(Path(directory))
+        tls = ["--tls"]
+        for device, username in [
+            ("1;6ES7 512-1DK01-0AB0 ;V2.9", ""),  # legacy: SHA-1 XOR
+            ("1;6ES7 512-1DK01-0AB0 ;V3.1", ""),  # new, with the access-level password
+            ("1;6ES7 512-1DK01-0AB0 ;V3.1", "admin"),  # new, a UMAC user
+        ]:
+            server = Server(
+                protocol_version=ProtocolVersion.V2,
+                device_string=device,
+                protection_level=3,
+                password="s3cret",
+                username=username,
+                legitimated_level=1,
+            )
+            server.register_raw_db(1, bytearray(range(16)))
+            server.start(host="127.0.0.1", port=0, use_tls=True, tls_cert=cert, tls_key=key)
+            try:
+                port = server.port
+                user = ["--user", username] if username else []
+                info = run(port, "info", tls=tls)
+                assert info[-2:] == ["protection", "3"], info
+                info = run(port, "info", tls=tls + user, password="s3cret")
+                assert info[-2:] == ["protection", "1"], (device, info)
+                assert run(port, "read", "1", "0", "2", tls=tls + user, password="s3cret") == ["0001"]
+                # A wrong password fails the connect.
+                run(port, "info", tls=tls + user, password="wrong", expect=1)
+                # Attempts on one session: the new exchange's key rolls with each one.
+                out = run(port, "authenticate", *([username] if username else []), tls=tls, stdin="wrong\nalso wrong\ns3cret\n")
+                assert out == ["refused", "refused", "ok", "1"], (device, out)
+                if not username:
+                    # The legacy exchange has no user name.
+                    if "V2.9" in device:
+                        run(port, "authenticate", "someone", tls=tls, stdin="s3cret\n", expect=1)
+            finally:
+                server.stop()
+        # Firmware without legitimation: a password cannot be used.
+        server = Server(
+            protocol_version=ProtocolVersion.V2,
+            device_string="1;6ES7 512-1DK01-0AB0 ;V2.8",
+            protection_level=3,
+            password="s3cret",
+        )
+        server.start(host="127.0.0.1", port=0, use_tls=True, tls_cert=cert, tls_key=key)
+        try:
+            run(server.port, "info", tls=tls, password="s3cret", expect=1)
+        finally:
+            server.stop()
+
+
 def main() -> int:
     global CLI, EXAMPLE
     if len(sys.argv) not in (2, 3):
@@ -173,6 +237,7 @@ def main() -> int:
     cases: list[tuple[str, Callable[[], None]]] = [("V1", case_v1)]
     if tls_available():
         cases.append(("V2 over TLS", case_v2_tls))
+        cases.append(("legitimation", case_legitimation))
     else:
         print("skipping the TLS cases: the CLI was built without TLS")
     for name, case in cases:
