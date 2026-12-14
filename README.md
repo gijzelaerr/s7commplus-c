@@ -8,16 +8,18 @@ The C++ wrapper (`include/s7commplus/*.hpp`) adds RAII types and exceptions over
 C API and lives here so that a fix in C reaches C++ in the same commit. Pass
 `-DS7COMMPLUS_CXX=OFF` to build C only.
 
-**Status:** a working client for S7CommPlus V1 (without the SessionKey handshake) and for
+**Status:** a working client for S7CommPlus V1, V1 with the SessionKey handshake and
+V3-framed HMAC integrity (S7-1200 and S7-1500 without TLS, key families 01 and 00), and
 V2 over TLS: the session setup, DB and memory-area reads and writes by byte offset (one item
 or many, split by the batch limits), symbolic reads and writes by LID path, EXPLORE,
-password legitimation of TLS sessions (the legacy and the new exchange), and browsing: the
+password legitimation of TLS sessions (the legacy and the new exchange) and of SessionKey
+sessions, SessionKey renewal, and browsing: the
 program's objects and data blocks, and every tag with its access sequence, datatype and
 offsets from the PLC's type information, data subscriptions (with credit handling) and
 alarms (alarm subscriptions, alarm notifications with their texts, and the active alarms).
 It is tested against the [s7commplus](https://github.com/gijzelaerr/s7commplus-python) emulator on
-Linux, macOS and Windows, not yet against a real PLC. Still to come: the V1 SessionKey
-handshake and V3 integrity. Do not connect this to production
+Linux, macOS and Windows, not yet against a real PLC. Still to come: SessionKey sessions with
+S7-PLCSIM (key family 03). Do not connect this to production
 equipment: test only against an isolated, non-safety-critical controller.
 
 ## Build
@@ -40,7 +42,7 @@ dependencies.
 s7commplus_connect_options options;
 s7commplus_connect_options_init(&options);
 options.host = "192.168.0.1";
-options.use_tls = 1;            /* V2 and V3 PLCs; leave 0 for V1 */
+options.use_tls = 1;            /* V2 and V3 PLCs; leave 0 for V1, with or without SessionKey */
 
 s7commplus_client *client = s7commplus_client_new();
 if (s7commplus_client_connect(client, &options) != S7COMMPLUS_OK) {
@@ -112,8 +114,13 @@ a generated certificate, and password-protected V2 PLCs of both legitimation exc
 and drives the CLI and the C++ example against it. Its browse case compares the CLI's tag
 list with the Python client's on the same emulator, also for type information captured
 from an S7-1500 (pass `--fixtures` with the s7commplus checkout's `tests/fixtures`). Its
-subscription case drives one CLI session while it changes the emulator's data, over V1 and
-over TLS:
+subscription case drives one CLI session while it changes the emulator's data, over V1,
+over TLS and in SessionKey sessions. Its SessionKey case runs sessions with keys of both
+families, whole and in 8-byte fragments (which chains the fragments' HMACs), with the V1
+legitimation, a renewal and a PLC that names only its key family. `ctest` checks the
+SessionKey cryptography and request payloads against known answers recorded from the
+Python reference (`tests/data/session_key_vectors.txt`; `python
+integration/session_key_vectors.py --check` regenerates and compares them, which CI does):
 
 ```console
 git clone https://github.com/gijzelaerr/s7commplus-python s7commplus && python -m pip install ./s7commplus
@@ -136,5 +143,7 @@ s7commplus until each is fixed.
 
 ## Licence
 
-MIT. Code derived from Python s7commplus keeps its attribution; the V1 SessionKey
-code, when added, derives from HarpoS7 (MIT) and will carry its notice.
+MIT. Code derived from Python s7commplus keeps its attribution. The V1 SessionKey code
+(`src/session_key.c`, `src/session_key_tables.inc`, `src/keyed.c`) is ported from
+s7commplus's `v1_session_key`, which ports [HarpoS7](https://github.com/bonk-dev/HarpoS7)
+by bonk (MIT); its notice is in [LICENSE-HarpoS7](LICENSE-HarpoS7).

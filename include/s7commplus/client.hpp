@@ -41,8 +41,12 @@ struct ConnectOptions {
     std::string tls_cert_file;
     std::string tls_key_file;
     std::string tls_cert_fingerprint;  // hex SHA-256 of the PLC certificate
-    std::optional<std::string> password;  // over TLS: legitimate with it after connecting
+    std::optional<std::string> password;  // legitimate with it after connecting (TLS or V1 SessionKey)
     std::string username;                 // with password: a UMAC user (new exchange only)
+    // V1 SessionKey: the public key "FF:HHHHHHHHHHHHHHHH" of a PLC that names only its key
+    // family; empty tries the family's bundled keys.
+    std::string session_key_fingerprint;
+    long session_key_renewal_ms = 0;  // 0: every 25 minutes, < 0: never
 };
 
 // One region of a multi-item read or write: for a read, size `data` to the bytes to read;
@@ -132,9 +136,11 @@ public:
         c.tls_cert_fingerprint = optional(options.tls_cert_fingerprint);
         c.password = options.password ? options.password->c_str() : nullptr;
         c.username = optional(options.username);
+        c.session_key_fingerprint = optional(options.session_key_fingerprint);
+        c.session_key_renewal_ms = options.session_key_renewal_ms;
         check(s7commplus_client_connect(get(), &c));
     }
-    // Password legitimation (TLS only); throws Error with S7COMMPLUS_ERR_AUTH when the PLC
+    // Password legitimation (TLS or a V1 SessionKey session); throws Error with S7COMMPLUS_ERR_AUTH when the PLC
     // refuses the password.
     void authenticate(const std::string& password, const std::string& username = {}) {
         check(s7commplus_client_authenticate(get(), password.c_str(), username.c_str()));
@@ -148,6 +154,12 @@ public:
     std::uint32_t session_id() const noexcept { return s7commplus_client_session_id(client_.get()); }
     bool tls_active() const noexcept { return s7commplus_client_tls_active(client_.get()) != 0; }
     std::string device_string() const { return s7commplus_client_device_string(client_.get()); }
+    // The public key of the V1 SessionKey in use, empty without one.
+    std::string session_key_fingerprint() const {
+        const char* fingerprint = s7commplus_client_session_key_fingerprint(client_.get());
+        return fingerprint != nullptr ? fingerprint : "";
+    }
+    void renew_session_key() { check(s7commplus_client_renew_session_key(get())); }
     void set_batch_limits(std::size_t max_items, std::size_t max_request_bytes) noexcept {
         s7commplus_client_set_batch_limits(get(), max_items, max_request_bytes);
     }

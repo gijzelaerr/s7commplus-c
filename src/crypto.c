@@ -109,6 +109,24 @@ void s7cp_sha256(const uint8_t *data, size_t size, uint8_t out[32]) {
     for (int i = 0; i < 8; i++) store_be32(out + 4 * i, state[i]);
 }
 
+void s7cp_sha256_resume(const uint8_t digest[32], const uint8_t *data, size_t size, uint64_t total, uint8_t out[32]) {
+    uint32_t state[8];
+    for (int i = 0; i < 8; i++) state[i] = load_be32(digest + 4 * i);
+    size_t whole = size / 64;
+    for (size_t index = 0; index < whole; index++) sha256_block(state, data + 64 * index);
+    uint8_t tail[128];
+    size_t rest = size - 64 * whole;
+    memcpy(tail, data + 64 * whole, rest);
+    tail[rest] = 0x80;
+    size_t padded = rest + 1 + 8 <= 64 ? 64 : 128;
+    memset(tail + rest + 1, 0, padded - rest - 1);
+    uint64_t bits = total * 8u;
+    for (int byte = 0; byte < 8; byte++) tail[padded - 1 - (size_t)byte] = (uint8_t)(bits >> (8 * byte));
+    sha256_block(state, tail);
+    if (padded == 128) sha256_block(state, tail + 64);
+    for (int i = 0; i < 8; i++) store_be32(out + 4 * i, state[i]);
+}
+
 void s7cp_hmac_sha256(const uint8_t *key, size_t key_size, const uint8_t *data, size_t size, uint8_t out[32]) {
     uint8_t block[64] = {0};
     if (key_size > 64) s7cp_sha256(key, key_size, block);
@@ -142,7 +160,7 @@ void s7cp_hmac_sha256(const uint8_t *key, size_t key_size, const uint8_t *data, 
     s7cp_wipe(inner, sizeof inner);
 }
 
-/* --- AES-256 (FIPS 197), encryption only --- */
+/* --- AES-128 and AES-256 (FIPS 197), encryption only --- */
 
 static const uint8_t SBOX[256] = {
     0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76, 0xca, 0x82, 0xc9,
@@ -163,36 +181,36 @@ static const uint8_t SBOX[256] = {
 
 static uint8_t xtime(uint8_t value) { return (uint8_t)(((unsigned)value << 1) ^ (((unsigned)value >> 7) * 0x1bu)); }
 
-/* The 15 round keys of AES-256, 240 bytes. */
-static void aes256_expand(const uint8_t key[32], uint8_t round_keys[240]) {
-    memcpy(round_keys, key, 32);
+/* The round keys of AES with an `nk`-word key (4 or 8): 4 * (nk + 7) words. */
+static void aes_expand(const uint8_t *key, int nk, uint8_t round_keys[240]) {
+    memcpy(round_keys, key, (size_t)(4 * nk));
     uint8_t rcon = 0x01;
-    for (int word = 8; word < 60; word++) {
+    for (int word = nk; word < 4 * (nk + 7); word++) {
         uint8_t t[4];
         memcpy(t, round_keys + 4 * (word - 1), 4);
-        if (word % 8 == 0) {
+        if (word % nk == 0) {
             uint8_t first = t[0];
             t[0] = (uint8_t)(SBOX[t[1]] ^ rcon);
             t[1] = SBOX[t[2]];
             t[2] = SBOX[t[3]];
             t[3] = SBOX[first];
             rcon = xtime(rcon);
-        } else if (word % 8 == 4) {
+        } else if (nk > 6 && word % nk == 4) {
             for (int i = 0; i < 4; i++) t[i] = SBOX[t[i]];
         }
-        for (int i = 0; i < 4; i++) round_keys[4 * word + i] = (uint8_t)(round_keys[4 * (word - 8) + i] ^ t[i]);
+        for (int i = 0; i < 4; i++) round_keys[4 * word + i] = (uint8_t)(round_keys[4 * (word - nk) + i] ^ t[i]);
     }
 }
 
-static void aes256_block(const uint8_t round_keys[240], uint8_t state[16]) {
+static void aes_block(const uint8_t *round_keys, int rounds, uint8_t state[16]) {
     for (int i = 0; i < 16; i++) state[i] ^= round_keys[i];
-    for (int round = 1; round <= 14; round++) {
+    for (int round = 1; round <= rounds; round++) {
         uint8_t s[16];
         /* SubBytes and ShiftRows: column c of row r comes from column (c + r) % 4. */
         for (int c = 0; c < 4; c++) {
             for (int r = 0; r < 4; r++) s[4 * c + r] = SBOX[state[4 * ((c + r) % 4) + r]];
         }
-        if (round < 14) {
+        if (round < rounds) {
             for (int c = 0; c < 4; c++) {
                 uint8_t *col = s + 4 * c;
                 uint8_t a0 = col[0], a1 = col[1], a2 = col[2], a3 = col[3];
@@ -207,11 +225,22 @@ static void aes256_block(const uint8_t round_keys[240], uint8_t state[16]) {
     }
 }
 
+static void aes256_expand(const uint8_t key[32], uint8_t round_keys[240]) { aes_expand(key, 8, round_keys); }
+static void aes256_block(const uint8_t round_keys[240], uint8_t state[16]) { aes_block(round_keys, 14, state); }
+
 void s7cp_aes256_encrypt_block(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]) {
     uint8_t round_keys[240];
     aes256_expand(key, round_keys);
     memcpy(out, in, 16);
     aes256_block(round_keys, out);
+    s7cp_wipe(round_keys, sizeof round_keys);
+}
+
+void s7cp_aes128_encrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) {
+    uint8_t round_keys[240];
+    aes_expand(key, 4, round_keys);
+    memcpy(out, in, 16);
+    aes_block(round_keys, 10, out);
     s7cp_wipe(round_keys, sizeof round_keys);
 }
 

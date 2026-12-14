@@ -12,6 +12,13 @@ serves the type information captured from an S7-1500 (s7_1500_db_alltypes_std.py
 The subscription case drives one CLI session (`session`, commands on standard input) while
 it changes the emulator's data, as s7commplus tests/test_emulator_subscriptions.py does
 with the Python client.
+
+The SessionKey case runs V1 SessionKey sessions (S7-1200/1500 without TLS) with a key of
+family 01 and of family 00, whole and in 8-byte fragments (the emulator then chains the
+fragments' HMACs), with the V1 password legitimation, a renewal and a PLC that names only
+its key family. The emulator cannot open the blob, so it holds the session key derived
+from a fixed key2 and challenge, and the CLI is given that key2 (--test-key2), as
+lean-s7commplus integration/sessionkey_emulator.py does.
 """
 
 from __future__ import annotations
@@ -30,7 +37,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from s7commplus import Client, Server
-from s7commplus.protocol import ProtocolVersion
+from s7commplus.protocol import AccessLevel, DataType, ProtocolVersion
+from s7commplus.v1_session_key.key_derivation import derive_session_key
+from s7commplus.vlq import encode_uint32_vlq
 
 CLI = ""
 EXAMPLE = ""
@@ -82,7 +91,7 @@ def make_server(version: int = ProtocolVersion.V1) -> Server:
 def check_reads_and_writes(port: int, server: Server, tls: list[str] | None = None, version: int = 1) -> None:
     info = run(port, "info", tls=tls)
     assert info[0:2] == ["protocol", f"V{version}"], info
-    assert info[4:6] == ["tls", "yes" if tls else "no"], info
+    assert info[4:6] == ["tls", "yes" if tls and "--tls" in tls else "no"], info
 
     assert run(port, "read", "1", "0", "8", tls=tls) == ["0001020304050607"]
     assert run(port, "read", "1", "60", "4", tls=tls) == ["3c3d3e3f"]
@@ -211,9 +220,9 @@ def case_legitimation() -> None:
                 port = server.port
                 user = ["--user", username] if username else []
                 info = run(port, "info", tls=tls)
-                assert info[-2:] == ["protection", "3"], info
+                assert info[-4:-2] == ["protection", "3"], info
                 info = run(port, "info", tls=tls + user, password="s3cret")
-                assert info[-2:] == ["protection", "1"], (device, info)
+                assert info[-4:-2] == ["protection", "1"], (device, info)
                 assert run(port, "read", "1", "0", "2", tls=tls + user, password="s3cret") == ["0001"]
                 # A wrong password fails the connect.
                 run(port, "info", tls=tls + user, password="wrong", expect=1)
@@ -425,6 +434,127 @@ def case_subscriptions() -> None:
             server.stop()
 
 
+# The SessionKey emulator's challenge and the key2 the CLI uses instead of a random one.
+CHALLENGE = bytes(range(20))
+KEY2 = bytes(range(100, 124))
+SESSION_KEY = derive_session_key(KEY2, CHALLENGE)
+KEY2_FLAGS = ["--test-key2", KEY2.hex()]
+
+
+class SessionKeyServer(Server):
+    """The emulator in SessionKey mode, with the ServerSessionVersion struct id as a 4-byte
+    word as a real CPU 1214C writes it (lean-s7commplus integration/sessionkey_emulator.py,
+    s7commplus#136 and #151)."""
+
+    @staticmethod
+    def _build_server_session_version_struct() -> bytes:
+        paom = b"1;6ES7 215-1AG40-0XB0 ;V4.2"
+        return (
+            bytes([0x00, DataType.STRUCT])
+            + struct.pack(">I", 314)
+            + encode_uint32_vlq(315)
+            + bytes([0x00, DataType.UDINT])
+            + encode_uint32_vlq(ProtocolVersion.V1)
+            + encode_uint32_vlq(319)
+            + bytes([0x00, DataType.WSTRING])
+            + encode_uint32_vlq(len(paom))
+            + paom
+            + bytes([0x00])
+        )
+
+
+class FamilyOnlyServer(SessionKeyServer):
+    """Names only its key family in the CreateObject reply, as some PLCs do, while it still
+    checks the SecurityKey against its full fingerprint."""
+
+    def _handle_create_object(self, seq_num: int, request_data: bytes) -> bytes:
+        full = self._public_key_fingerprint
+        self._public_key_fingerprint = full[:2] if full else full
+        try:
+            return super()._handle_create_object(seq_num, request_data)  # type: ignore[no-any-return]
+        finally:
+            self._public_key_fingerprint = full
+
+
+def session_key_server(fingerprint: str, family_only: bool = False, **options: object) -> Server:
+    server_class = FamilyOnlyServer if family_only else SessionKeyServer
+    server = server_class(
+        public_key_fingerprint=fingerprint, session_challenge=CHALLENGE, session_key=SESSION_KEY, **options
+    )
+    server.register_raw_db(1, bytearray(range(64)))
+    server.register_raw_db(2, bytearray(256))
+    server.register_raw_db(3, bytearray(b"\xaa" * 16), read_only=True)
+    server.register_db(
+        5,
+        {"temperature": ("Real", 0), "count": ("DInt", 4), "running": ("Bool", 8)},
+        size=16,
+    )
+    server.start(host="127.0.0.1", port=0)
+    return server
+
+
+def case_session_key() -> None:
+    for fingerprint in ("01:BD426B091F08731A", "00:0448ACCBD5A0BFD2"):
+        for fragments in (None, 8):
+            label = f"family {fingerprint[:2]}" + (", 8-byte fragments" if fragments else "")
+            server = session_key_server(fingerprint, max_response_pdu=fragments)
+            try:
+                info = run(server.port, "info", tls=KEY2_FLAGS)
+                assert info[-2:] == ["session-key", fingerprint], (label, info)
+                check_reads_and_writes(server.port, server, tls=KEY2_FLAGS)
+                assert run(server.port, "read", "1", "2", "4", tls=KEY2_FLAGS, password="secret") == ["02030405"]
+                # Another key2 gives another session key, whose frames the emulator refuses.
+                run(server.port, "read", "1", "0", "1", tls=["--test-key2", "00" * 24, "--timeout", "2000"], expect=1)
+            finally:
+                server.stop()
+            # A renewal: the emulator serves the challenge at 303 only with a protection
+            # level and a password, and accepts one renewal to the key it is given.
+            server = session_key_server(
+                fingerprint,
+                max_response_pdu=fragments,
+                protection_level=AccessLevel.FULL_ACCESS,
+                password="secret",
+                renewal_session_keys=[SESSION_KEY],
+            )
+            try:
+                assert run(server.port, "renew", tls=KEY2_FLAGS) == ["renewed"], label
+                result = subprocess.run(
+                    [CLI, *KEY2_FLAGS, "127.0.0.1", str(server.port), "renew"],
+                    capture_output=True, text=True, timeout=TIMEOUT,
+                )
+                assert result.returncode == 1 and "refused the new key" in result.stderr, (label, result.stderr)
+                assert run(server.port, "read", "1", "2", "4", tls=KEY2_FLAGS) == ["02030405"], label
+            finally:
+                server.stop()
+
+    # A PLC that names only its key family: the CLI tries the family's bundled keys, one
+    # session each, until the PLC accepts one (the third of family 01 here).
+    server = session_key_server("01:BD426B091F08731A", family_only=True)
+    try:
+        info = run(server.port, "info", tls=KEY2_FLAGS)
+        assert info[-2:] == ["session-key", "01:BD426B091F08731A"], info
+        named = KEY2_FLAGS + ["--session-key-fingerprint", "01:BD426B091F08731A"]
+        assert run(server.port, "read", "1", "2", "4", tls=named) == ["02030405"]
+        for other, message in (("01:A95850575DF7B3DE", "refused the SecurityKey"), ("00:0448ACCBD5A0BFD2", "does not belong")):
+            result = subprocess.run(
+                [CLI, *KEY2_FLAGS, "--session-key-fingerprint", other, "127.0.0.1", str(server.port), "info"],
+                capture_output=True, text=True, timeout=TIMEOUT,
+            )
+            assert result.returncode == 1 and message in result.stderr, (other, result.stderr)
+    finally:
+        server.stop()
+
+    # Subscriptions in a SessionKey session: notifications come sealed too.
+    for fingerprint in ("01:BD426B091F08731A", "00:0448ACCBD5A0BFD2"):
+        server = SessionKeyServer(public_key_fingerprint=fingerprint, session_challenge=CHALLENGE, session_key=SESSION_KEY)
+        db = server.register_symbolic_db(1, bytearray(16), 0x90000001, b"", {(2,): ("Int", 0, 0)})
+        server.start(host="127.0.0.1", port=0)
+        try:
+            check_subscriptions(server.port, db, tls=KEY2_FLAGS)
+        finally:
+            server.stop()
+
+
 def main() -> int:
     global CLI, EXAMPLE, FIXTURES
     arguments = sys.argv[1:]
@@ -440,6 +570,7 @@ def main() -> int:
         ("V1", case_v1),
         ("browse", case_browse),
         ("subscriptions", case_subscriptions),
+        ("V1 SessionKey", case_session_key),
     ]
     if tls_available():
         cases.append(("V2 over TLS", case_v2_tls))

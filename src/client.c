@@ -7,9 +7,11 @@
 
 #include "buffer.h"
 #include "crypto.h"
+#include "keyed.h"
 #include "s7commplus/legitimation.h"
 #include "codec.h"
 #include "notification_internal.h"
+#include "session_key.h"
 #include "tls.h"
 #include "transport.h"
 #include "typeinfo_internal.h"
@@ -20,6 +22,8 @@
 #define MAX_SYSTEM_EVENTS 16u
 #define MAX_STALE_REPLIES 16u
 #define MAX_QUEUED_FRAMES 1024u
+#define DEFAULT_SESSION_KEY_RENEWAL_MS (25 * 60 * 1000)
+#define MAX_BLOB_DRAWS 8
 
 /* Frames (from the opcode) kept for later. */
 typedef struct frame_queue {
@@ -84,6 +88,21 @@ struct s7commplus_client {
     size_t alarm_count;
     uint32_t *retired_alarm_ids;
     size_t retired_alarm_count;
+    /* The V1 SessionKey of the session, when it has one. */
+    int session_key_active;
+    uint8_t session_key[S7CP_SESSION_KEY_SIZE];
+    int key_family;
+    uint8_t public_key[S7CP_PUBLIC_KEY_SIZE];
+    char key_fingerprint[20];
+    int64_t session_key_since_ms;
+    int64_t session_key_renewal_ms; /* 0: never */
+    int renewing;
+    int has_test_key2;
+    uint8_t test_key2[24];
+    int pre_legitimized;
+    int probe_family;       /* the family a PLC named without a key id, else -1 */
+    int awaiting_key_setup; /* the session setup with a SecurityKey is under way */
+    s7cp_buf last_raw_reply; /* the last reply payload before its IntegrityId was removed */
 };
 
 static s7commplus_status fail(s7commplus_client *client, s7commplus_status status, const char *format, ...) {
@@ -116,6 +135,8 @@ s7commplus_client *s7commplus_client_new(void) {
     client->request_timeout_ms = 5000;
     client->subscription_change_counter = 1;
     client->subscription_relation_id = 0x7FFFC001u;
+    client->probe_family = -1;
+    s7cp_buf_init(&client->last_raw_reply);
     return client;
 }
 
@@ -205,6 +226,15 @@ static void reset_session(s7commplus_client *client) {
     client->protection_level = 0;
     s7cp_wipe(client->oms_secret, sizeof client->oms_secret);
     client->has_oms_secret = 0;
+    s7cp_wipe(client->session_key, sizeof client->session_key);
+    client->session_key_active = 0;
+    client->key_family = 0;
+    client->key_fingerprint[0] = '\0';
+    client->renewing = 0;
+    client->pre_legitimized = 0;
+    client->awaiting_key_setup = 0;
+    if (client->last_raw_reply.data != NULL) s7cp_wipe(client->last_raw_reply.data, client->last_raw_reply.size);
+    s7cp_buf_clear(&client->last_raw_reply);
 }
 
 /* Close without a DeleteObject: after a timeout or an integrity failure the stream can no
@@ -218,6 +248,7 @@ void s7commplus_client_free(s7commplus_client *client) {
     if (client == NULL) return;
     s7commplus_client_disconnect(client);
     s7cp_buf_free(&client->rx);
+    s7cp_buf_free(&client->last_raw_reply);
     free(client);
 }
 
@@ -287,6 +318,8 @@ static s7commplus_status receive_message(s7commplus_client *client, s7cp_buf *me
                                          int64_t deadline) {
     unsigned system_events = 0, fragments = 0;
     int have_version = 0;
+    s7cp_fragment_verifier verifier;
+    if (client->session_key_active) s7cp_fragment_verifier_init(&verifier, client->session_key);
     s7cp_buf_clear(message);
     for (;;) {
         S7CP_TRY(fill(client, 4, deadline));
@@ -307,6 +340,10 @@ static s7commplus_status receive_message(s7commplus_client *client, s7cp_buf *me
             if (++system_events > MAX_SYSTEM_EVENTS) return fail(client, S7COMMPLUS_ERR_PROTOCOL, "too many SystemEvents");
             continue;
         }
+        if (client->session_key_active && frame_version != S7CP_V3) {
+            return fail(client, S7COMMPLUS_ERR_INTEGRITY, "a SessionKey session received an unsealed V%u frame",
+                        frame_version);
+        }
         if (!have_version) {
             *version = frame_version;
             have_version = 1;
@@ -320,7 +357,16 @@ static s7commplus_status receive_message(s7commplus_client *client, s7cp_buf *me
             break;
         }
         S7CP_TRY(fill(client, length, deadline));
-        s7cp_buf_append(message, client->rx.data, length);
+        if (client->session_key_active) {
+            const uint8_t *opened;
+            size_t opened_size;
+            if (s7cp_fragment_verifier_open(&verifier, client->rx.data, length, &opened, &opened_size) != S7COMMPLUS_OK) {
+                return fail(client, S7COMMPLUS_ERR_INTEGRITY, "a reply failed its SessionKey HMAC check");
+            }
+            s7cp_buf_append(message, opened, opened_size);
+        } else {
+            s7cp_buf_append(message, client->rx.data, length);
+        }
         s7cp_buf_consume(&client->rx, length);
         if (message->failed) return S7COMMPLUS_ERR_NO_MEMORY;
         if (++fragments > MAX_FRAGMENTS || message->size > MAX_REASSEMBLED_BYTES) {
@@ -335,7 +381,7 @@ static s7commplus_status receive_message(s7commplus_client *client, s7cp_buf *me
             break;
         }
     }
-    if (*version == S7CP_V3) {
+    if (*version == S7CP_V3 && !client->session_key_active) {
         /* Without a SessionKey nothing checks the integrity envelope; the data follows it. */
         if (message->size < 1 || message->size <= 1u + message->data[0]) {
             return fail(client, S7COMMPLUS_ERR_PROTOCOL, "truncated S7CommPlus V3 integrity envelope");
@@ -354,7 +400,9 @@ static s7commplus_status receive_reply(s7commplus_client *client, uint16_t funct
         uint8_t version = 0;
         s7commplus_status status = receive_message(client, reply, &version, deadline);
         if (status != S7COMMPLUS_OK) {
-            if (client->error[0] == '\0' || status != S7COMMPLUS_ERR_PROTOCOL) failed(client, status, "receiving a reply");
+            if (client->error[0] == '\0' || (status != S7COMMPLUS_ERR_PROTOCOL && status != S7COMMPLUS_ERR_INTEGRITY)) {
+                failed(client, status, "receiving a reply");
+            }
             abandon(client);
             return status;
         }
@@ -401,15 +449,23 @@ static s7commplus_status receive_reply(s7commplus_client *client, uint16_t funct
 
 /* Number, frame and send one request, and return the reply payload after its 10-byte
  * header. `integrity_tail` is how many trailing payload bytes the IntegrityId goes before. */
+static s7commplus_status renew_session_key(s7commplus_client *client);
+
 static s7commplus_status request(s7commplus_client *client, uint16_t function, const s7cp_buf *payload,
                                  size_t integrity_tail, s7cp_buf *reply_payload) {
     if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
     if (payload->failed) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    if (client->session_key_active && !client->renewing && client->session_key_renewal_ms > 0 &&
+        s7cp_now_ms() - client->session_key_since_ms >= client->session_key_renewal_ms) {
+        S7CP_TRY(renew_session_key(client));
+    }
     uint16_t sequence = client->sequence++;
     s7cp_buf data, frame;
     s7cp_buf_init(&data);
     s7cp_buf_init(&frame);
-    s7cp_encode_request_header(&data, function, sequence, client->session_id, s7cp_transport_flags(function));
+    /* Transport flags 0x34 after the SessionKey setup, as TIA Portal sends them. */
+    s7cp_encode_request_header(&data, function, sequence, client->session_id,
+                               client->session_key_active ? 0x34 : s7cp_transport_flags(function));
     int reads = s7cp_is_read_function(function);
     if (client->with_integrity_id) {
         uint32_t integrity_id = reads ? client->integrity_id_read : client->integrity_id_write;
@@ -423,7 +479,8 @@ static s7commplus_status request(s7commplus_client *client, uint16_t function, c
     s7commplus_status status = S7COMMPLUS_OK;
     if (data.size > 0xffff) status = fail(client, S7COMMPLUS_ERR_ARGUMENT, "request too large (%zu bytes)", data.size);
     if (status == S7COMMPLUS_OK) {
-        s7cp_encode_frame(&frame, client->protocol_version, data.data, data.size);
+        if (client->session_key_active) s7cp_seal_v3(&frame, client->session_key, data.data, data.size);
+        else s7cp_encode_frame(&frame, client->protocol_version, data.data, data.size);
         status = send_frame(client, &frame);
         if (status != S7COMMPLUS_OK) {
             failed(client, status, "sending a request");
@@ -442,15 +499,25 @@ static s7commplus_status request(s7commplus_client *client, uint16_t function, c
     client->error[0] = '\0';
     status = receive_reply(client, function, sequence, &reply);
     if (status == S7COMMPLUS_OK) {
+        const uint8_t *body = reply.data + 10;
+        size_t body_size = reply.size - 10;
+        if (client->session_key_active) {
+            /* Keep the raw payload: the V1 legitimation reads its reply both ways. */
+            s7cp_buf_clear(&client->last_raw_reply);
+            s7cp_buf_append(&client->last_raw_reply, body, body_size);
+            size_t id = s7cp_keyed_reply_id_size(client->key_family, function, body, body_size);
+            body += id;
+            body_size -= id;
+        }
         s7cp_buf_clear(reply_payload);
-        s7cp_buf_append(reply_payload, reply.data + 10, reply.size - 10);
+        s7cp_buf_append(reply_payload, body, body_size);
         if (reply_payload->failed) status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
     }
     s7cp_buf_free(&reply);
     return status;
 }
 
-/* --- Connecting --- */
+/* --- Connecting (the transport) --- */
 
 static int hex_digit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -491,11 +558,262 @@ static s7commplus_status handshake_exchange(s7commplus_client *client, uint8_t v
     return status;
 }
 
+/* --- The V1 SessionKey --- */
+
+/* Whether a device string names an S7-1500: an order number 6ES7 51x- or 6AG1 51x-. */
+static int names_s7_1500(const char *device) {
+    static const char *const prefixes[2] = {"6ES7 51", "6AG1 51"};
+    for (int p = 0; p < 2; p++) {
+        for (const char *at = strstr(device, prefixes[p]); at != NULL; at = strstr(at + 1, prefixes[p])) {
+            if (at[7] >= '0' && at[7] <= '9' && at[8] == '-') return 1;
+        }
+    }
+    return 0;
+}
+
+/* The SecurityKey struct and session key for a challenge, with fresh random draws. */
+static s7commplus_status build_security_key(s7commplus_client *client, const uint8_t *challenge,
+                                            size_t challenge_size, s7cp_buf *security_key,
+                                            uint8_t session_key[S7CP_SESSION_KEY_SIZE]) {
+    uint8_t blob[S7CP_SECURITY_KEY_BLOB_SIZE];
+    s7cp_blob_draws draws;
+    s7commplus_status status = S7COMMPLUS_ERR_PROTOCOL;
+    for (int attempt = 0; attempt < MAX_BLOB_DRAWS && status == S7COMMPLUS_ERR_PROTOCOL; attempt++) {
+        if (s7cp_random((uint8_t *)&draws, sizeof draws) != S7COMMPLUS_OK) {
+            return fail(client, S7COMMPLUS_ERR_IO, "the operating system gave no random bytes");
+        }
+        if (client->has_test_key2) memcpy(draws.key2, client->test_key2, sizeof draws.key2);
+        status = s7cp_build_security_key_blob(client->key_family, client->public_key, challenge, challenge_size, &draws,
+                                              blob, session_key);
+    }
+    s7cp_wipe(&draws, sizeof draws);
+    if (status != S7COMMPLUS_OK) return fail(client, S7COMMPLUS_ERR_PROTOCOL, "cannot build the SessionKey blob");
+    s7cp_buf_clear(security_key);
+    s7cp_encode_security_key(security_key, client->key_family, client->public_key, session_key, blob, sizeof blob);
+    s7cp_wipe(blob, sizeof blob);
+    return security_key->failed ? fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory") : S7COMMPLUS_OK;
+}
+
+/* Choose the public key: the one the PLC names, else the configured one (which must be of
+ * the family the PLC names, if it names one). A PLC that names only its family without a
+ * configured key sets probe_family, so that connect tries the family's bundled keys. */
+static s7commplus_status choose_public_key(s7commplus_client *client, const char *advertised, const char *configured) {
+    const char *fingerprint;
+    int family;
+    char canonical[20];
+    if (advertised[0] != '\0' && strlen(advertised) == 19) {
+        fingerprint = advertised;
+    } else if (advertised[0] != '\0' && configured != NULL) {
+        int wanted = (int)strtol(advertised, NULL, 16);
+        if (!s7cp_parse_key_fingerprint(configured, &family, canonical) || family != wanted) {
+            return fail(client, S7COMMPLUS_ERR_ARGUMENT,
+                        "the SessionKey fingerprint %s does not belong to the PLC's key family %s", configured,
+                        advertised);
+        }
+        fingerprint = configured;
+    } else if (configured != NULL) {
+        fingerprint = configured;
+    } else if (advertised[0] != '\0') {
+        client->probe_family = (int)strtol(advertised, NULL, 16);
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT,
+                    "the PLC names only its key family %s; pass one of its public keys as the SessionKey fingerprint",
+                    advertised);
+    } else {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT,
+                    "the PLC asks for a V1 SessionKey handshake but names no public key; pass one as the SessionKey "
+                    "fingerprint");
+    }
+    if (!s7cp_parse_key_fingerprint(fingerprint, &family, canonical)) {
+        return fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed public key fingerprint \"%s\"", fingerprint);
+    }
+    if (family == S7CP_KEY_FAMILY_PLCSIM) {
+        return fail(client, S7COMMPLUS_ERR_UNSUPPORTED,
+                    "SessionKey sessions with S7-PLCSIM (key family 03) are not supported yet");
+    }
+    const uint8_t *public_key = s7cp_public_key(canonical);
+    if (public_key == NULL) return fail(client, S7COMMPLUS_ERR_UNSUPPORTED, "no bundled public key for %s", canonical);
+    memcpy(client->public_key, public_key, S7CP_PUBLIC_KEY_SIZE);
+    memcpy(client->key_fingerprint, canonical, sizeof canonical);
+    client->key_family = family;
+    return S7COMMPLUS_OK;
+}
+
+static s7commplus_status legitimate_v1(s7commplus_client *client, const char *password) {
+    s7cp_buf payload, reply;
+    s7cp_buf_init(&payload);
+    s7cp_buf_init(&reply);
+    uint8_t blob[S7CP_LEGITIMATION_BLOB_SIZE];
+    s7cp_legitimation_draws draws;
+    s7cp_encode_keyed_challenge_read(&payload, client->key_family, client->session_id, client->sequence);
+    s7commplus_status status = request(client, S7CP_FN_GET_VAR_SUBSTREAMED, &payload,
+                                       s7cp_keyed_challenge_read_tail(client->key_family), &reply);
+    if (status != S7COMMPLUS_OK) goto done;
+    const uint8_t *challenge;
+    size_t challenge_size;
+    uint64_t return_value = 0;
+    status = s7commplus_decode_legitimation_challenge(reply.data, reply.size, &challenge, &challenge_size,
+                                                      &return_value);
+    if (status == S7COMMPLUS_ERR_PLC) {
+        client->last_return_value = return_value;
+        status = fail(client, S7COMMPLUS_ERR_PLC, "the PLC gave no legitimation challenge (return value 0x%016llx)",
+                      (unsigned long long)return_value);
+        goto done;
+    }
+    if (status != S7COMMPLUS_OK || challenge_size != 20) {
+        status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "expected a 20-byte legitimation challenge");
+        goto done;
+    }
+    status = S7COMMPLUS_ERR_PROTOCOL;
+    for (int attempt = 0; attempt < MAX_BLOB_DRAWS && status == S7COMMPLUS_ERR_PROTOCOL; attempt++) {
+        if (s7cp_random((uint8_t *)&draws, sizeof draws) != S7COMMPLUS_OK) {
+            status = fail(client, S7COMMPLUS_ERR_IO, "the operating system gave no random bytes");
+            goto done;
+        }
+        status = s7cp_build_legitimation_blob(client->key_family, client->public_key, challenge, challenge_size,
+                                              client->session_key, password, &draws, blob);
+    }
+    if (status != S7COMMPLUS_OK) {
+        status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "cannot build the legitimation answer");
+        goto done;
+    }
+    s7cp_buf_clear(&payload);
+    s7cp_encode_keyed_legitimation(&payload, client->session_id, blob, sizeof blob);
+    status = request(client, S7CP_FN_SET_VAR_SUBSTREAMED, &payload, 4, &reply);
+    if (status != S7COMMPLUS_OK) goto done;
+    uint64_t value;
+    switch (s7cp_keyed_legitimation_outcome_of(client->last_raw_reply.data, client->last_raw_reply.size, reply.data,
+                                               reply.size, &value)) {
+    case S7CP_KEYED_LEGITIMATION_ACCEPTED:
+        break;
+    case S7CP_KEYED_LEGITIMATION_WRONG_PASSWORD:
+        client->last_return_value = value;
+        status = fail(client, S7COMMPLUS_ERR_AUTH, "the PLC refused the password (return value 0x%016llx)",
+                      (unsigned long long)value);
+        break;
+    case S7CP_KEYED_LEGITIMATION_REFUSED:
+        client->last_return_value = value;
+        status = fail(client, S7COMMPLUS_ERR_PLC, "the PLC refused the legitimation (return value 0x%016llx)",
+                      (unsigned long long)value);
+        break;
+    }
+done:
+    s7cp_wipe(blob, sizeof blob);
+    s7cp_wipe(&draws, sizeof draws);
+    if (payload.data != NULL) s7cp_wipe(payload.data, payload.size);
+    s7cp_buf_free(&payload);
+    s7cp_buf_free(&reply);
+    return status;
+}
+
+/* After the SessionKey setup: the activation (S7-1500), the V1 legitimation and the
+ * IntegrityId steps each family expects (s7commplus _session_core, lean-s7commplus
+ * KeyedSession.lean). */
+static s7commplus_status after_session_key(s7commplus_client *client, const char *password) {
+    s7cp_buf payload, reply;
+    s7cp_buf_init(&payload);
+    s7cp_buf_init(&reply);
+    s7commplus_status status = S7COMMPLUS_OK;
+    if (client->key_family == S7CP_KEY_FAMILY_S7_1500) {
+        uint16_t sequence = client->sequence;
+        s7cp_encode_session_activation(&payload, client->session_id, sequence);
+        /* A refusal is fine: the emulator has no SetVariable and no PLC is known to need it. */
+        status = request(client, S7CP_FN_SET_VARIABLE, &payload, 3, &reply);
+        /* The next write IntegrityId follows the activation's key qualifier, its sequence number. */
+        client->integrity_id_write = (uint32_t)sequence + 1u;
+    }
+    int legitimate = password != NULL && password[0] != '\0' && !client->pre_legitimized;
+    if (status == S7COMMPLUS_OK && legitimate) status = legitimate_v1(client, password);
+    if (status == S7COMMPLUS_OK && client->key_family == S7CP_KEY_FAMILY_S7_1200) {
+        client->integrity_id_read++;
+        if (!legitimate) client->integrity_id_write++;
+    }
+    s7cp_buf_free(&payload);
+    s7cp_buf_free(&reply);
+    return status;
+}
+
+static s7commplus_status renew_session_key(s7commplus_client *client) {
+    s7cp_buf payload, reply, security_key;
+    s7cp_buf_init(&payload);
+    s7cp_buf_init(&reply);
+    s7cp_buf_init(&security_key);
+    uint8_t key[S7CP_SESSION_KEY_SIZE];
+    client->renewing = 1;
+    s7cp_encode_get_var_substreamed(&payload, client->session_id, S7CP_ID_SERVER_SESSION_REQUEST);
+    s7commplus_status status = request(client, S7CP_FN_GET_VAR_SUBSTREAMED, &payload, 4, &reply);
+    if (status != S7COMMPLUS_OK) goto done;
+    const uint8_t *challenge;
+    size_t challenge_size;
+    uint64_t return_value = 0;
+    status = s7commplus_decode_legitimation_challenge(reply.data, reply.size, &challenge, &challenge_size,
+                                                      &return_value);
+    if (status == S7COMMPLUS_ERR_PLC) {
+        client->last_return_value = return_value;
+        status = fail(client, S7COMMPLUS_ERR_PLC, "the PLC gave no SessionKey renewal challenge (return value 0x%016llx)",
+                      (unsigned long long)return_value);
+        goto done;
+    }
+    if (status != S7COMMPLUS_OK || challenge_size != 20) {
+        status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "expected a 20-byte SessionKey renewal challenge");
+        goto done;
+    }
+    status = build_security_key(client, challenge, challenge_size, &security_key, key);
+    if (status != S7COMMPLUS_OK) goto done;
+    s7cp_buf_clear(&payload);
+    s7cp_encode_set_variable(&payload, client->session_id, S7CP_ID_SESSION_SETUP_SECURITY_KEY, security_key.data,
+                             security_key.size);
+    status = request(client, S7CP_FN_SET_VARIABLE, &payload, 4, &reply);
+    if (status != S7COMMPLUS_OK) goto done;
+    uint64_t value = 1;
+    size_t consumed;
+    if (client->last_reply_function == S7CP_FN_ERROR ||
+        s7commplus_vlq_decode_u64(reply.data, reply.size, &value, &consumed) != S7COMMPLUS_OK || (value & 0x8000u)) {
+        client->last_return_value = value;
+        status = fail(client, S7COMMPLUS_ERR_PLC,
+                      "SessionKey renewal (the PLC refused the new key, return value 0x%016llx)",
+                      (unsigned long long)value);
+        goto done;
+    }
+    memcpy(client->session_key, key, sizeof key);
+    client->session_key_since_ms = s7cp_now_ms();
+done:
+    /* A refused renewal is not retried: the PLC ends the session when the key expires. */
+    if (status != S7COMMPLUS_OK) client->session_key_renewal_ms = 0;
+    client->renewing = 0;
+    s7cp_wipe(key, sizeof key);
+    if (security_key.data != NULL) s7cp_wipe(security_key.data, security_key.size);
+    s7cp_buf_free(&payload);
+    s7cp_buf_free(&reply);
+    s7cp_buf_free(&security_key);
+    return status;
+}
+
+s7commplus_status s7commplus_client_renew_session_key(s7commplus_client *client) {
+    if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+    if (!client->session_key_active) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "not a V1 SessionKey session");
+    int64_t renewal = client->session_key_renewal_ms;
+    s7commplus_status status = renew_session_key(client);
+    if (status == S7COMMPLUS_OK) client->session_key_renewal_ms = renewal;
+    return status;
+}
+
+const char *s7commplus_client_session_key_fingerprint(const s7commplus_client *client) {
+    return client->session_key_active ? client->key_fingerprint : NULL;
+}
+
+/* --- Connecting --- */
+
 static s7commplus_status connect_session(s7commplus_client *client, const s7commplus_connect_options *options) {
-    s7cp_buf data, reply;
+    s7cp_buf data, reply, security_key;
     s7commplus_status status;
     s7cp_buf_init(&data);
     s7cp_buf_init(&reply);
+    s7cp_buf_init(&security_key);
+    uint8_t challenge[64];
+    size_t challenge_size = 0;
+    char advertised[20] = "";
+    uint8_t pending_key[S7CP_SESSION_KEY_SIZE];
+    int keyed = 0;
     const char *tsap = options->remote_tsap != NULL ? options->remote_tsap : "SIMATIC-ROOT-HMI";
     uint8_t pin[32];
     if (options->use_tls && !s7cp_tls_available()) {
@@ -563,10 +881,17 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
             goto done;
         }
         if (created.challenge != NULL && !client->tls_active) {
-            status = fail(client, S7COMMPLUS_ERR_UNSUPPORTED,
-                          "the PLC requires the V1 SessionKey handshake, which this version does not implement yet");
-            goto done;
+            if (created.challenge_size < 18 || created.challenge_size > sizeof challenge) {
+                status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "unexpected SessionKey challenge length %zu",
+                              created.challenge_size);
+                goto done;
+            }
+            memcpy(challenge, created.challenge, created.challenge_size);
+            challenge_size = created.challenge_size;
+            memcpy(advertised, created.public_key_fingerprint, sizeof advertised);
         }
+        /* Return value 17: the session is legitimated already. */
+        client->pre_legitimized = created.return_value != 0 && (int16_t)(uint16_t)created.return_value == 17;
         client->session_version = malloc(created.session_version_size);
         if (client->session_version == NULL) {
             status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
@@ -584,12 +909,29 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
     /* Over TLS data requests use V2 frames, as the reference and the C# driver do. */
     if (client->tls_active) client->protocol_version = S7CP_V2;
 
+    /* A V1 PLC without TLS that sends a challenge wants the SessionKey handshake. */
+    if (challenge_size > 0) {
+        if (advertised[0] == '\0' && names_s7_1500(client->device)) memcpy(advertised, "00", 3);
+        status = choose_public_key(client, advertised, options->session_key_fingerprint);
+        if (status != S7COMMPLUS_OK) goto done;
+        status = build_security_key(client, challenge, challenge_size, &security_key, pending_key);
+        if (status != S7COMMPLUS_OK) goto done;
+        keyed = 1;
+    }
+
     /* The session setup echoes the ServerSessionVersion in a V2 frame. */
     {
         uint16_t sequence = client->sequence++;
         s7cp_buf_clear(&data);
-        s7cp_encode_session_setup(&data, client->session_id, sequence, client->session_version,
-                                  client->session_version_size, client->protocol_version);
+        if (keyed) {
+            s7cp_encode_request_header(&data, S7CP_FN_SET_MULTI_VARIABLES, sequence, client->session_id, 0x34);
+            s7cp_encode_keyed_session_setup(&data, client->session_id, client->session_version,
+                                            client->session_version_size, security_key.data, security_key.size);
+            client->awaiting_key_setup = 1;
+        } else {
+            s7cp_encode_session_setup(&data, client->session_id, sequence, client->session_version,
+                                      client->session_version_size, client->protocol_version);
+        }
         status = handshake_exchange(client, S7CP_V2, &data, S7CP_FN_SET_MULTI_VARIABLES, sequence, &reply,
                                     "session setup");
         if (status != S7COMMPLUS_OK) goto done;
@@ -599,10 +941,24 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
             s7commplus_vlq_decode_u64(reply.data + 10, reply.size - 10, &return_value, &consumed) != S7COMMPLUS_OK ||
             return_value != 0) {
             client->last_return_value = return_value;
-            status = fail(client, S7COMMPLUS_ERR_PLC, "the PLC rejected the session setup (return value 0x%016llx)",
+            status = fail(client, S7COMMPLUS_ERR_PLC,
+                          keyed ? "the PLC refused the SecurityKey in the session setup (return value 0x%016llx)"
+                                : "the PLC rejected the session setup (return value 0x%016llx)",
                           (unsigned long long)return_value);
             goto done;
         }
+        client->awaiting_key_setup = 0;
+    }
+    if (keyed) {
+        memcpy(client->session_key, pending_key, sizeof pending_key);
+        client->session_key_active = 1;
+        client->session_key_since_ms = s7cp_now_ms();
+        client->with_integrity_id = 1;
+        client->integrity_id_read = 0;
+        client->integrity_id_write = 0;
+        client->session_ready = 1;
+        status = after_session_key(client, options->password);
+        goto done;
     }
     if (client->protocol_version == S7CP_V2) {
         if (!client->tls_active) {
@@ -613,8 +969,11 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
     }
     client->session_ready = 1;
 done:
+    s7cp_wipe(pending_key, sizeof pending_key);
+    if (security_key.data != NULL) s7cp_wipe(security_key.data, security_key.size);
     s7cp_buf_free(&data);
     s7cp_buf_free(&reply);
+    s7cp_buf_free(&security_key);
     return status;
 }
 
@@ -669,7 +1028,16 @@ static s7commplus_status check_legitimation_reply(s7commplus_client *client, con
 s7commplus_status s7commplus_client_authenticate(s7commplus_client *client, const char *password,
                                                  const char *username) {
     if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
-    if (!client->tls_active) return fail(client, S7COMMPLUS_ERR_TLS, "legitimation needs TLS: connect with use_tls");
+    if (client->session_key_active) {
+        if (username != NULL && username[0] != '\0') {
+            return fail(client, S7COMMPLUS_ERR_ARGUMENT, "a V1 SessionKey session has no user names");
+        }
+        S7CP_TRY(legitimate_v1(client, password != NULL ? password : ""));
+        return read_protection_level(client);
+    }
+    if (!client->tls_active) {
+        return fail(client, S7COMMPLUS_ERR_TLS, "legitimation needs TLS or a V1 SessionKey session: connect with use_tls");
+    }
     if (!client->has_protection_level) {
         return fail(client, S7COMMPLUS_ERR_UNSUPPORTED,
                     "the PLC reports no protection level, so a legitimation cannot be verified");
@@ -794,13 +1162,18 @@ done:
     return status;
 }
 
-s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7commplus_connect_options *options) {
-    if (options == NULL || options->host == NULL || options->host[0] == '\0') return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no host given");
+static s7commplus_status connect_once(s7commplus_client *client, const s7commplus_connect_options *options) {
     s7commplus_client_disconnect(client);
     client->error[0] = '\0';
     client->last_return_value = 0;
+    client->probe_family = -1;
     client->timeout_ms = options->timeout_ms > 0 ? options->timeout_ms : 5000;
     client->request_timeout_ms = options->request_timeout_ms > 0 ? options->request_timeout_ms : client->timeout_ms;
+    client->session_key_renewal_ms = options->session_key_renewal_ms == 0   ? DEFAULT_SESSION_KEY_RENEWAL_MS
+                                     : options->session_key_renewal_ms < 0 ? 0
+                                                                           : options->session_key_renewal_ms;
+    client->has_test_key2 = options->test_key2 != NULL;
+    if (client->has_test_key2) memcpy(client->test_key2, options->test_key2, sizeof client->test_key2);
     client->deadline_ms = s7cp_now_ms() + client->timeout_ms;
     s7commplus_status status = connect_session(client, options);
     client->deadline_ms = 0;
@@ -810,13 +1183,46 @@ s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7c
     }
     if (status != S7COMMPLUS_OK) {
         char error[sizeof client->error];
+        int probe_family = client->probe_family, refused = client->awaiting_key_setup;
         memcpy(error, client->error, sizeof error);
         abandon(client);
         memcpy(client->error, error, sizeof error);
+        client->probe_family = probe_family;
+        client->awaiting_key_setup = refused; /* kept: the PLC refused this SecurityKey */
         if (client->error[0] == '\0') failed(client, status, "connect");
         return status;
     }
     return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7commplus_connect_options *options) {
+    if (options == NULL || options->host == NULL || options->host[0] == '\0') return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no host given");
+    if (options->session_key_fingerprint != NULL) {
+        int family;
+        char canonical[20];
+        if (!s7cp_parse_key_fingerprint(options->session_key_fingerprint, &family, canonical)) {
+            return fail(client, S7COMMPLUS_ERR_ARGUMENT, "the SessionKey fingerprint is not FF:HHHHHHHHHHHHHHHH");
+        }
+    }
+    s7commplus_status status = connect_once(client, options);
+    if (status == S7COMMPLUS_OK || client->probe_family < 0 || options->session_key_fingerprint != NULL) return status;
+    /* The PLC named only its key family: try the family's bundled keys, one session each,
+     * until it accepts one. */
+    const char *candidates[32];
+    size_t count = s7cp_family_fingerprints(client->probe_family, candidates, 32);
+    if (count > 32) count = 32;
+    for (size_t index = 0; index < count; index++) {
+        s7commplus_connect_options attempt = *options;
+        attempt.session_key_fingerprint = candidates[index];
+        status = connect_once(client, &attempt);
+        if (status == S7COMMPLUS_OK) return status;
+        if (status != S7COMMPLUS_ERR_PLC || !client->awaiting_key_setup) return status;
+    }
+    if (count > 0) {
+        return fail(client, S7COMMPLUS_ERR_PLC, "the PLC refused every bundled public key of its key family %02X",
+                    (unsigned)client->probe_family);
+    }
+    return status;
 }
 
 void s7commplus_client_disconnect(s7commplus_client *client) {
@@ -825,7 +1231,8 @@ void s7commplus_client_disconnect(s7commplus_client *client) {
         s7cp_buf_init(&data);
         s7cp_buf_init(&frame);
         s7cp_encode_delete_session(&data, client->session_id, client->sequence++);
-        s7cp_encode_frame(&frame, client->protocol_version, data.data, data.size);
+        if (client->session_key_active) s7cp_seal_v3(&frame, client->session_key, data.data, data.size);
+        else s7cp_encode_frame(&frame, client->protocol_version, data.data, data.size);
         int64_t saved = client->request_timeout_ms;
         client->request_timeout_ms = saved < 1000 ? (int)saved : 1000;
         if (send_frame(client, &frame) == S7COMMPLUS_OK) {

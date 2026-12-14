@@ -128,7 +128,7 @@ void s7cp_encode_object_qualifier(s7cp_buf *out, uint8_t protocol_version) {
 
 /* Replace the value of element 319 (the device string) by an empty WSTRING, as
  * _strip_paom_string_in_session_version does: PLCs refuse the echo with it. */
-static void append_session_version_without_device(s7cp_buf *out, const uint8_t *raw, size_t size) {
+void s7cp_append_session_version_without_device(s7cp_buf *out, const uint8_t *raw, size_t size) {
     static const uint8_t needle[4] = {0x82, 0x3f, 0x00, S7COMMPLUS_DT_WSTRING};
     for (size_t index = 0; index + sizeof needle <= size; index++) {
         if (memcmp(raw + index, needle, sizeof needle) != 0) continue;
@@ -155,7 +155,7 @@ void s7cp_encode_session_setup(s7cp_buf *out, uint32_t session, uint16_t sequenc
     s7cp_buf_vlq_u32(out, 1); /* address count */
     s7cp_buf_vlq_u32(out, S7CP_ID_SERVER_SESSION_VERSION);
     s7cp_buf_vlq_u32(out, 1); /* item number */
-    append_session_version_without_device(out, session_version, session_version_size);
+    s7cp_append_session_version_without_device(out, session_version, session_version_size);
     s7cp_buf_u8(out, 0x00);
     s7cp_encode_object_qualifier(out, protocol_version);
     s7cp_buf_u32(out, 0);
@@ -205,9 +205,10 @@ s7commplus_status s7cp_parse_create_object_reply(const uint8_t *body, size_t siz
                 size_t consumed;
                 if (s7commplus_pvalue_decode(body + start, size - start, &value, &consumed) != S7COMMPLUS_OK) break;
                 reader.offset = start + consumed;
-                if (value.size == 19 && value.data[2] == ':') {
-                    memcpy(reply->public_key_fingerprint, value.data, 19);
-                    reply->public_key_fingerprint[19] = '\0';
+                /* "FF:HHHHHHHHHHHHHHHH", or only the family "FF" on some PLCs. */
+                if ((value.size == 19 && value.data[2] == ':') || value.size == 2) {
+                    memcpy(reply->public_key_fingerprint, value.data, value.size);
+                    reply->public_key_fingerprint[value.size] = '\0';
                 }
             } else if (id == S7CP_ID_SERVER_SESSION_REQUEST && reply->challenge == NULL && (flags & 0x70u) == 0x10u &&
                        datatype == S7COMMPLUS_DT_USINT) {
