@@ -1,0 +1,185 @@
+"""Run s7commplus-cli against the Python s7commplus emulator.
+
+    python integration/emulator_test.py build/s7commplus-cli [build/s7commplus-example-cpp]
+
+Needs the s7commplus package (the emulator) and, for the TLS cases, cryptography; a CLI
+built without TLS skips them. Each case starts its own emulator on a free port.
+"""
+
+from __future__ import annotations
+
+import datetime
+import ipaddress
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+from s7commplus import Server
+from s7commplus.protocol import ProtocolVersion
+
+CLI = ""
+EXAMPLE = ""
+TIMEOUT = 30
+
+
+def run(port: int, *args: str, tls: list[str] | None = None, expect: int = 0) -> list[str]:
+    command = [CLI, *(tls or []), "127.0.0.1", str(port), *args]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT)
+    if result.returncode != expect:
+        raise AssertionError(
+            f"{' '.join(command)} exited {result.returncode}, expected {expect}\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+    return result.stdout.split()
+
+
+def run_example(port: int, *extra: str) -> None:
+    """The C++ example writes DB2 and reads it back through the C++ wrapper."""
+    result = subprocess.run([EXAMPLE, "127.0.0.1", str(port), *extra], capture_output=True, text=True, timeout=TIMEOUT)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "DB1.0: 00 01" in result.stdout, result.stdout
+
+
+def make_server(version: int = ProtocolVersion.V1) -> Server:
+    server = Server(protocol_version=version)
+    server.register_raw_db(1, bytearray(range(64)))
+    server.register_raw_db(2, bytearray(256))
+    server.register_raw_db(3, bytearray(b"\xaa" * 16), read_only=True)
+    server.register_db(
+        5,
+        {"temperature": ("Real", 0), "count": ("DInt", 4), "running": ("Bool", 8)},
+        size=16,
+    )
+    return server
+
+
+def check_reads_and_writes(port: int, server: Server, tls: list[str] | None = None, version: int = 1) -> None:
+    info = run(port, "info", tls=tls)
+    assert info[0:2] == ["protocol", f"V{version}"], info
+    assert info[4:6] == ["tls", "yes" if tls else "no"], info
+
+    assert run(port, "read", "1", "0", "8", tls=tls) == ["0001020304050607"]
+    assert run(port, "read", "1", "60", "4", tls=tls) == ["3c3d3e3f"]
+
+    run(port, "write", "2", "10", "deadbeef", tls=tls)
+    assert bytes(server.get_db(2).data[10:14]) == b"\xde\xad\xbe\xef"
+    assert run(port, "read", "2", "8", "8", tls=tls) == ["0000deadbeef0000"]
+
+    # Several items in one request, and split over several by the item limit.
+    for limits in ([], ["--max-items", "2"], ["--max-bytes", "120"]):
+        out = run(port, "read-multi", "1:0:2", "2:10:4", "1:62:2", tls=(tls or []) + limits)
+        assert out == ["0001", "deadbeef", "3e3f"], (limits, out)
+        out = run(port, "write-multi", "2:0:0102", "2:100:ff", "2:200:a1a2a3", tls=(tls or []) + limits)
+        assert out == ["ok", "ok", "ok"], out
+        assert bytes(server.get_db(2).data[0:2]) == b"\x01\x02"
+        assert server.get_db(2).data[100] == 0xFF
+        assert bytes(server.get_db(2).data[200:203]) == b"\xa1\xa2\xa3"
+
+    # A missing DB is an item error; the other items are still read and written.
+    out = run(port, "read-multi", "1:0:1", "99:0:1", tls=tls)
+    assert out[0] == "00" and out[1] == "error", out
+    out = run(port, "write-multi", "3:0:01", "2:50:07", tls=tls)
+    assert out[0] == "error" and out[-1] == "ok", out
+    assert server.get_db(2).data[50] == 7 and server.get_db(3).data[0] == 0xAA
+    run(port, "read", "99", "0", "1", tls=tls, expect=1)
+
+    # Symbolic access to DB5: the emulator numbers the variables from LID 9 in order.
+    run(port, "write-symbolic", "0x8A0E0005", "10", "8", "-123456", tls=tls)
+    assert int.from_bytes(server.get_db(5).data[4:8], "big", signed=True) == -123456
+    assert run(port, "read-symbolic", "0x8A0E0005", "10", tls=tls) == [(-123456 & 0xFFFFFFFF).to_bytes(4, "big").hex()]
+
+    # EXPLORE of the program tree answers with return value 0 and the objects.
+    out = run(port, "explore", "0", tls=tls)
+    assert out and out[0].startswith("00"), out
+
+
+def certificates(directory: Path) -> tuple[str, str, str]:
+    """A self-signed certificate for 127.0.0.1, its key, and the certificate's SHA-256."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    cert_path = directory / "plc.pem"
+    key_path = directory / "plc.key"
+    cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    return str(cert_path), str(key_path), certificate.fingerprint(hashes.SHA256()).hex(":")
+
+
+def case_v1() -> None:
+    server = make_server()
+    server.start(host="127.0.0.1", port=0)
+    try:
+        check_reads_and_writes(server.port, server)
+        if EXAMPLE:
+            run_example(server.port)
+        # TLS against a plain V1 emulator fails cleanly.
+        run(server.port, "info", tls=["--tls", "--timeout", "2000"], expect=1)
+    finally:
+        server.stop()
+
+
+def tls_available() -> bool:
+    result = subprocess.run([CLI, "--tls", "127.0.0.1", "1", "info"], capture_output=True, text=True, timeout=TIMEOUT)
+    return "no TLS" not in result.stderr
+
+
+def case_v2_tls() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        cert, key, fingerprint = certificates(Path(directory))
+        server = make_server(ProtocolVersion.V2)
+        server.start(host="127.0.0.1", port=0, use_tls=True, tls_cert=cert, tls_key=key)
+        try:
+            check_reads_and_writes(server.port, server, tls=["--tls"], version=2)
+            if EXAMPLE:
+                run_example(server.port, "--tls")
+            # Verified against the CA and the host name, and pinned.
+            assert run(server.port, "read", "1", "0", "2", tls=["--tls", "--ca", cert]) == ["0001"]
+            assert run(server.port, "read", "1", "0", "2", tls=["--tls", "--pin", fingerprint]) == ["0001"]
+            run(server.port, "info", tls=["--tls", "--pin", "00" * 32], expect=1)
+            # A V2 PLC refuses a session without TLS.
+            run(server.port, "info", expect=1)
+        finally:
+            server.stop()
+
+
+def main() -> int:
+    global CLI, EXAMPLE
+    if len(sys.argv) not in (2, 3):
+        print(__doc__)
+        return 2
+    CLI = sys.argv[1]
+    EXAMPLE = sys.argv[2] if len(sys.argv) == 3 else ""
+    cases: list[tuple[str, Callable[[], None]]] = [("V1", case_v1)]
+    if tls_available():
+        cases.append(("V2 over TLS", case_v2_tls))
+    else:
+        print("skipping the TLS cases: the CLI was built without TLS")
+    for name, case in cases:
+        case()
+        print(f"{name}: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

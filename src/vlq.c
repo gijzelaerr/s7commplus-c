@@ -107,3 +107,44 @@ s7commplus_status s7commplus_vlq_decode_i64(const uint8_t *data, size_t size, in
     *consumed = read;
     return S7COMMPLUS_OK;
 }
+
+/* `count` seven-bit groups of `value`, most significant first, all but the last continuing. */
+static size_t write_groups(uint64_t value, size_t count, uint8_t *out, int last_continues) {
+    for (size_t index = 0; index < count; index++) {
+        unsigned shift = (unsigned)(7 * (count - 1 - index));
+        uint8_t group = (uint8_t)((value >> shift) & 0x7fu);
+        if (index + 1 < count || last_continues) group = (uint8_t)(group | 0x80u);
+        out[index] = group;
+    }
+    return count;
+}
+
+size_t s7commplus_vlq_encode_u64(uint64_t value, uint8_t *out) {
+    if (value >= ((uint64_t)1 << 56)) {
+        write_groups(value >> 8, 8, out, 1);
+        out[8] = (uint8_t)(value & 0xffu);
+        return 9;
+    }
+    size_t count = 1;
+    while (count < 8 && (value >> (7 * count)) != 0) count++;
+    return write_groups(value, count, out, 0);
+}
+
+size_t s7commplus_vlq_encode_u32(uint32_t value, uint8_t *out) {
+    return s7commplus_vlq_encode_u64(value, out);
+}
+
+size_t s7commplus_vlq_encode_i64(int64_t value, uint8_t *out) {
+    uint64_t bits = (uint64_t)value;
+    for (size_t count = 1; count <= 8; count++) {
+        int64_t bound = (int64_t)1 << (7 * count - 1);
+        if (value >= -bound && value < bound) return write_groups(bits, count, out, 0);
+    }
+    write_groups(bits >> 8, 8, out, 1);
+    out[8] = (uint8_t)(bits & 0xffu);
+    return 9;
+}
+
+size_t s7commplus_vlq_encode_i32(int32_t value, uint8_t *out) {
+    return s7commplus_vlq_encode_i64(value, out);
+}

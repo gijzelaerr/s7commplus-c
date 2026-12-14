@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "s7commplus/pvalue.h"
 #include "s7commplus/vlq.h"
 
 static int hex_value(char c) {
@@ -54,6 +55,21 @@ static void answer(char *line, uint8_t *buffer) {
         int32_t value;
         if (s7commplus_vlq_decode_i32(buffer, size, &value, &consumed) == S7COMMPLUS_OK) {
             printf("ok %" PRId32 " %zu\n", value, consumed);
+            return;
+        }
+    } else if (strcmp(line, "pvalue") == 0) {
+        s7commplus_pvalue value;
+        if (s7commplus_pvalue_decode(buffer, size, &value, &consumed) == S7COMMPLUS_OK) {
+            size_t length = s7commplus_pvalue_raw(&value, NULL, 0);
+            fputs("ok ", stdout);
+            if (value.data != NULL) {
+                for (size_t index = 0; index < length; index++) printf("%02x", value.data[index]);
+            } else {
+                uint8_t raw[8];
+                s7commplus_pvalue_raw(&value, raw, sizeof raw);
+                for (size_t index = 0; index < length; index++) printf("%02x", raw[index]);
+            }
+            printf(" %zu\n", consumed);
             return;
         }
     } else if (strcmp(line, "i64") == 0) {

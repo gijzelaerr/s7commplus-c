@@ -1,0 +1,456 @@
+#include "codec.h"
+
+#include <string.h>
+
+void s7cp_encode_request_header(s7cp_buf *out, uint16_t function, uint16_t sequence, uint32_t session,
+                                uint8_t transport_flags) {
+    s7cp_buf_u8(out, S7CP_OPCODE_REQUEST);
+    s7cp_buf_u16(out, 0);
+    s7cp_buf_u16(out, function);
+    s7cp_buf_u16(out, 0);
+    s7cp_buf_u16(out, sequence);
+    s7cp_buf_u32(out, session);
+    s7cp_buf_u8(out, transport_flags);
+}
+
+void s7cp_encode_frame(s7cp_buf *out, uint8_t version, const uint8_t *data, size_t size) {
+    s7cp_buf_u8(out, S7CP_PROTOCOL_ID);
+    s7cp_buf_u8(out, version);
+    s7cp_buf_u16(out, (uint16_t)size);
+    s7cp_buf_append(out, data, size);
+    s7cp_buf_u8(out, S7CP_PROTOCOL_ID);
+    s7cp_buf_u8(out, version);
+    s7cp_buf_u16(out, 0);
+}
+
+int s7cp_is_read_function(uint16_t function) {
+    switch (function) {
+    case S7CP_FN_GET_VARIABLES_ADDRESS:
+    case S7CP_FN_GET_LINK:
+    case S7CP_FN_GET_VARIABLE:
+    case S7CP_FN_GET_VAR_SUBSTREAMED:
+    case S7CP_FN_EXPLORE:
+    case S7CP_FN_GET_MULTI_VARIABLES: return 1;
+    default: return 0;
+    }
+}
+
+uint8_t s7cp_transport_flags(uint16_t function) {
+    switch (function) {
+    case S7CP_FN_SET_MULTI_VARIABLES:
+    case S7CP_FN_SET_VARIABLE:
+    case S7CP_FN_DELETE_OBJECT:
+    case S7CP_FN_GET_VAR_SUBSTREAMED:
+    case S7CP_FN_EXPLORE:
+    case S7CP_FN_GET_MULTI_VARIABLES: return 0x34;
+    default: return 0x36;
+    }
+}
+
+void s7cp_encode_init_ssl(s7cp_buf *out, uint16_t sequence) {
+    s7cp_encode_request_header(out, S7CP_FN_INIT_SSL, sequence, 0, 0x30);
+    s7cp_buf_u32(out, 0);
+}
+
+static void wstring_attribute(s7cp_buf *out, uint32_t id, const char *text) {
+    size_t length = strlen(text);
+    s7cp_buf_u8(out, S7CP_ELEMENT_ATTRIBUTE);
+    s7cp_buf_vlq_u32(out, id);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_WSTRING);
+    s7cp_buf_vlq_u32(out, (uint32_t)length);
+    s7cp_buf_append(out, text, length);
+}
+
+static void start_of_object(s7cp_buf *out, uint32_t relation, uint32_t class_id) {
+    s7cp_buf_u8(out, S7CP_ELEMENT_START_OF_OBJECT);
+    s7cp_buf_u32(out, relation);
+    s7cp_buf_vlq_u32(out, class_id);
+    s7cp_buf_vlq_u32(out, 0); /* class flags */
+    s7cp_buf_vlq_u32(out, 0); /* attribute id */
+}
+
+/* The NullServerSession CreateObject of _session_core._encode_create_object, with the same
+ * TIA-Portal-style client identification. */
+void s7cp_encode_create_object(s7cp_buf *out, uint16_t sequence) {
+    static const char client_id[] = "s7commplus";
+    s7cp_encode_request_header(out, S7CP_FN_CREATE_OBJECT, sequence, S7CP_ID_OBJECT_NULL_SERVER_SESSION, 0x36);
+    s7cp_buf_u32(out, S7CP_ID_OBJECT_SERVER_SESSION_CONTAINER);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_UDINT);
+    s7cp_buf_vlq_u32(out, 0);
+    s7cp_buf_u32(out, 0);
+    start_of_object(out, S7CP_ID_GET_NEW_RID_ON_SERVER, S7CP_ID_CLASS_SERVER_SESSION);
+    wstring_attribute(out, 233, client_id);
+    wstring_attribute(out, 289, "1:::6.0::s7commplus");
+    wstring_attribute(out, 296, client_id);
+    wstring_attribute(out, 297, "");
+    wstring_attribute(out, 298, client_id);
+    s7cp_buf_u8(out, S7CP_ELEMENT_ATTRIBUTE);
+    s7cp_buf_vlq_u32(out, 299);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_UDINT);
+    s7cp_buf_vlq_u32(out, 1);
+    s7cp_buf_u8(out, S7CP_ELEMENT_ATTRIBUTE);
+    s7cp_buf_vlq_u32(out, S7CP_ID_SERVER_SESSION_CLIENT_RID);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_RID);
+    s7cp_buf_u32(out, 0x80c3c901u);
+    wstring_attribute(out, 301, "");
+    start_of_object(out, S7CP_ID_GET_NEW_RID_ON_SERVER, S7CP_ID_CLASS_SUBSCRIPTIONS);
+    wstring_attribute(out, 233, "SubscriptionContainer");
+    s7cp_buf_u8(out, S7CP_ELEMENT_TERMINATING_OBJECT);
+    s7cp_buf_u8(out, S7CP_ELEMENT_TERMINATING_OBJECT);
+    s7cp_buf_u32(out, 0);
+}
+
+void s7cp_encode_object_qualifier(s7cp_buf *out, uint8_t protocol_version) {
+    s7cp_buf_u32(out, S7CP_ID_OBJECT_QUALIFIER);
+    s7cp_buf_vlq_u32(out, S7CP_ID_PARENT_RID);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_RID);
+    s7cp_buf_u32(out, 0);
+    s7cp_buf_vlq_u32(out, S7CP_ID_COMPOSITION_AID);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_AID);
+    s7cp_buf_vlq_u32(out, 0);
+    s7cp_buf_vlq_u32(out, S7CP_ID_KEY_QUALIFIER);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_UDINT);
+    if (protocol_version == S7CP_V1) {
+        s7cp_buf_u32(out, 0);
+    } else {
+        s7cp_buf_vlq_u32(out, 0);
+        s7cp_buf_u8(out, 0x00);
+    }
+}
+
+/* Replace the value of element 319 (the device string) by an empty WSTRING, as
+ * _strip_paom_string_in_session_version does: PLCs refuse the echo with it. */
+static void append_session_version_without_device(s7cp_buf *out, const uint8_t *raw, size_t size) {
+    static const uint8_t needle[4] = {0x82, 0x3f, 0x00, S7COMMPLUS_DT_WSTRING};
+    for (size_t index = 0; index + sizeof needle <= size; index++) {
+        if (memcmp(raw + index, needle, sizeof needle) != 0) continue;
+        size_t after = index + sizeof needle;
+        uint32_t length;
+        size_t consumed;
+        if (s7commplus_vlq_decode_u32(raw + after, size - after, &length, &consumed) != S7COMMPLUS_OK ||
+            length > size - after - consumed) {
+            break;
+        }
+        s7cp_buf_append(out, raw, after);
+        s7cp_buf_u8(out, 0x00);
+        s7cp_buf_append(out, raw + after + consumed + length, size - after - consumed - length);
+        return;
+    }
+    s7cp_buf_append(out, raw, size);
+}
+
+void s7cp_encode_session_setup(s7cp_buf *out, uint32_t session, uint16_t sequence, const uint8_t *session_version,
+                               size_t session_version_size, uint8_t protocol_version) {
+    s7cp_encode_request_header(out, S7CP_FN_SET_MULTI_VARIABLES, sequence, session, 0x34);
+    s7cp_buf_u32(out, session);
+    s7cp_buf_vlq_u32(out, 1); /* item count */
+    s7cp_buf_vlq_u32(out, 1); /* address count */
+    s7cp_buf_vlq_u32(out, S7CP_ID_SERVER_SESSION_VERSION);
+    s7cp_buf_vlq_u32(out, 1); /* item number */
+    append_session_version_without_device(out, session_version, session_version_size);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_encode_object_qualifier(out, protocol_version);
+    s7cp_buf_u32(out, 0);
+}
+
+void s7cp_encode_delete_session(s7cp_buf *out, uint32_t session, uint16_t sequence) {
+    s7cp_encode_request_header(out, S7CP_FN_DELETE_OBJECT, sequence, session, 0x34);
+    s7cp_buf_u32(out, 0);
+}
+
+/* Skip the value of an attribute after its id, leaving the reader where the scan of
+ * parse_create_object_attributes goes on: past the value when it can be read, otherwise
+ * at the end (a value this library cannot walk ends the scan). */
+static void skip_attribute_value(s7cp_reader *reader) {
+    if (s7cp_skip_value(reader) != S7COMMPLUS_OK) reader->offset = reader->size;
+}
+
+s7commplus_status s7cp_parse_create_object_reply(const uint8_t *body, size_t size, s7cp_create_object_reply *reply) {
+    s7cp_reader reader = s7cp_reader_make(body, size);
+    uint8_t object_count;
+    memset(reply, 0, sizeof *reply);
+    S7CP_TRY(s7cp_read_vlq_u64(&reader, &reply->return_value));
+    S7CP_TRY(s7cp_read_u8(&reader, &object_count));
+    for (uint8_t index = 0; index < object_count; index++) {
+        uint32_t id;
+        S7CP_TRY(s7cp_read_vlq_u32(&reader, &id));
+        if (index == 0) reply->session_id = id;
+        if (index == 1) reply->subscription_container_id = id;
+    }
+    if (object_count == 0) return S7COMMPLUS_ERR_PLC;
+    while (s7cp_reader_left(&reader) > 0) {
+        uint8_t tag = reader.data[reader.offset++];
+        if (tag == S7CP_ELEMENT_ATTRIBUTE) {
+            uint32_t id;
+            if (s7cp_read_vlq_u32(&reader, &id) != S7COMMPLUS_OK || s7cp_reader_left(&reader) < 2) break;
+            uint8_t flags = reader.data[reader.offset];
+            uint8_t datatype = reader.data[reader.offset + 1];
+            size_t start = reader.offset;
+            if (id == S7CP_ID_SERVER_SESSION_VERSION) {
+                skip_attribute_value(&reader);
+                if (reply->session_version == NULL) {
+                    reply->session_version = body + start;
+                    reply->session_version_size = reader.offset - start;
+                }
+            } else if (id == S7CP_ID_OBJECT_VARIABLE_TYPE_NAME && datatype == S7COMMPLUS_DT_WSTRING && flags == 0) {
+                s7commplus_pvalue value;
+                size_t consumed;
+                if (s7commplus_pvalue_decode(body + start, size - start, &value, &consumed) != S7COMMPLUS_OK) break;
+                reader.offset = start + consumed;
+                if (value.size == 19 && value.data[2] == ':') {
+                    memcpy(reply->public_key_fingerprint, value.data, 19);
+                    reply->public_key_fingerprint[19] = '\0';
+                }
+            } else if (id == S7CP_ID_SERVER_SESSION_REQUEST && reply->challenge == NULL && (flags & 0x70u) == 0x10u &&
+                       datatype == S7COMMPLUS_DT_USINT) {
+                uint32_t count;
+                reader.offset += 2;
+                if (s7cp_read_vlq_u32(&reader, &count) != S7COMMPLUS_OK ||
+                    s7cp_read_bytes(&reader, count, &reply->challenge) != S7COMMPLUS_OK) {
+                    reply->challenge = NULL;
+                    break;
+                }
+                reply->challenge_size = count;
+            } else if ((id == S7CP_ID_SERVER_SESSION_ROLE || id == S7CP_ID_SERVER_SESSION_ROLES) &&
+                       datatype == S7COMMPLUS_DT_UDINT && !(flags & 0x10u)) {
+                uint32_t value;
+                reader.offset += 2;
+                if (s7cp_read_vlq_u32(&reader, &value) != S7COMMPLUS_OK) break;
+                if (id == S7CP_ID_SERVER_SESSION_ROLE) {
+                    reply->has_role = 1;
+                    reply->role = value;
+                } else {
+                    reply->roles = value;
+                }
+            } else {
+                skip_attribute_value(&reader);
+            }
+        } else if (tag == S7CP_ELEMENT_START_OF_OBJECT) {
+            uint32_t relation, ignored;
+            if (s7cp_read_u32(&reader, &relation) != S7COMMPLUS_OK) break;
+            for (int field = 0; field < 3; field++) {
+                if (s7cp_read_vlq_u32(&reader, &ignored) != S7COMMPLUS_OK) {
+                    reader.offset = reader.size;
+                    break;
+                }
+            }
+        }
+        /* TerminatingObject, fill bytes and anything else: one byte. */
+    }
+    return S7COMMPLUS_OK;
+}
+
+size_t s7cp_session_version_string(const uint8_t *raw, size_t size, const uint8_t **text) {
+    static const uint8_t needle[2] = {0x82, 0x3f}; /* VLQ of 319 */
+    for (size_t index = 0; index + 4 <= size; index++) {
+        if (memcmp(raw + index, needle, 2) != 0 || raw[index + 3] != S7COMMPLUS_DT_WSTRING) continue;
+        uint32_t length;
+        size_t consumed;
+        size_t at = index + 4;
+        if (s7commplus_vlq_decode_u32(raw + at, size - at, &length, &consumed) != S7COMMPLUS_OK) continue;
+        if (length > size - at - consumed) continue;
+        *text = raw + at + consumed;
+        return length;
+    }
+    return 0;
+}
+
+uint32_t s7cp_encode_item_address(s7cp_buf *out, uint32_t area, uint32_t sub_area, const uint32_t *lids,
+                                  size_t lid_count, uint32_t symbol_crc) {
+    s7cp_buf_vlq_u32(out, symbol_crc);
+    s7cp_buf_vlq_u32(out, area);
+    s7cp_buf_vlq_u32(out, (uint32_t)(lid_count + 1));
+    s7cp_buf_vlq_u32(out, sub_area);
+    for (size_t index = 0; index < lid_count; index++) s7cp_buf_vlq_u32(out, lids[index]);
+    return (uint32_t)(4 + lid_count);
+}
+
+static void encode_addresses(s7cp_buf *out, const s7cp_address *addresses, size_t count) {
+    uint32_t fields = 0;
+    for (size_t index = 0; index < count; index++) fields += (uint32_t)(4 + addresses[index].lid_count);
+    s7cp_buf_u32(out, 0);
+    s7cp_buf_vlq_u32(out, (uint32_t)count);
+    s7cp_buf_vlq_u32(out, fields);
+    for (size_t index = 0; index < count; index++) {
+        const s7cp_address *address = &addresses[index];
+        s7cp_encode_item_address(out, address->area, address->sub_area, address->lids, address->lid_count,
+                                 address->symbol_crc);
+    }
+}
+
+void s7cp_encode_read_request(s7cp_buf *out, const s7cp_address *addresses, size_t count, uint8_t protocol_version) {
+    encode_addresses(out, addresses, count);
+    s7cp_encode_object_qualifier(out, protocol_version);
+    s7cp_buf_u32(out, 0);
+}
+
+void s7cp_encode_write_request(s7cp_buf *out, const s7cp_address *addresses, const uint8_t *const *values,
+                               const size_t *value_sizes, size_t count, uint8_t protocol_version) {
+    encode_addresses(out, addresses, count);
+    for (size_t index = 0; index < count; index++) {
+        s7cp_buf_vlq_u32(out, (uint32_t)(index + 1));
+        s7cp_buf_append(out, values[index], value_sizes[index]);
+    }
+    s7cp_buf_u8(out, 0x00);
+    s7cp_encode_object_qualifier(out, protocol_version);
+    s7cp_buf_u32(out, 0);
+}
+
+void s7cp_encode_blob_pvalue(s7cp_buf *out, const uint8_t *data, size_t size) {
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_BLOB);
+    s7cp_buf_vlq_u32(out, 0);
+    s7cp_buf_vlq_u32(out, (uint32_t)size);
+    s7cp_buf_append(out, data, size);
+}
+
+/* The value and error lists of a GetMultiVariables reply from `reader`. */
+static s7commplus_status parse_read_items(s7cp_reader *reader, size_t count, s7cp_read_result *results) {
+    for (size_t index = 0; index < count; index++) {
+        results[index].has_value = 0;
+        results[index].error = 0;
+        s7cp_buf_clear(&results[index].value);
+    }
+    while (s7cp_reader_left(reader) > 0) {
+        uint32_t item;
+        S7CP_TRY(s7cp_read_vlq_u32(reader, &item));
+        if (item == 0) break;
+        if (item > count || results[item - 1].has_value) return S7COMMPLUS_ERR_PROTOCOL;
+        s7cp_read_result *result = &results[item - 1];
+        S7CP_TRY(s7cp_value_to_bytes(reader, &result->value, 0));
+        result->has_value = 1;
+    }
+    size_t error_count = 0;
+    while (s7cp_reader_left(reader) > 0) {
+        uint32_t item;
+        uint64_t error;
+        S7CP_TRY(s7cp_read_vlq_u32(reader, &item));
+        if (item == 0) break;
+        S7CP_TRY(s7cp_read_vlq_u64(reader, &error));
+        if (item > count) return S7COMMPLUS_ERR_PROTOCOL;
+        s7cp_read_result *result = &results[item - 1];
+        /* An empty value next to an error is how a PLC answers a missing DB (#130). */
+        if (result->error != 0 || (result->has_value && result->value.size > 0)) return S7COMMPLUS_ERR_PROTOCOL;
+        result->error = error != 0 ? error : 1;
+        result->has_value = 0;
+        error_count++;
+    }
+    for (size_t index = 0; index < count; index++) {
+        if (!results[index].has_value && results[index].error == 0) return S7COMMPLUS_ERR_PROTOCOL;
+    }
+    return error_count > 0 ? S7COMMPLUS_ERR_PLC : S7COMMPLUS_OK;
+}
+
+s7commplus_status s7cp_parse_read_reply(const uint8_t *payload, size_t size, size_t count, s7cp_read_result *results,
+                                        uint64_t *return_value) {
+    static const uint8_t scalar_suffix[6] = {0x00, 0x04, 0x00, 0x00, 0x00, 0x00};
+    /* An S7-1200 answers a single BOOL or USINT as [value 00 | 00 04 00 00 00 00]. */
+    if (count == 1 && size == 8 && memcmp(payload + 2, scalar_suffix, 6) == 0 && payload[1] == 0x00) {
+        s7cp_buf_clear(&results[0].value);
+        s7cp_buf_append(&results[0].value, payload, 1);
+        results[0].has_value = 1;
+        results[0].error = 0;
+        *return_value = 0;
+        return results[0].value.failed ? S7COMMPLUS_ERR_NO_MEMORY : S7COMMPLUS_OK;
+    }
+    s7cp_reader reader = s7cp_reader_make(payload, size);
+    S7CP_TRY(s7cp_read_vlq_u64(&reader, return_value));
+    s7commplus_status status = parse_read_items(&reader, count, results);
+    if (*return_value == 0) return status;
+    if (status == S7COMMPLUS_ERR_PLC) return status; /* some items failed, the others carry values */
+    /* Refused as a whole. */
+    for (size_t index = 0; index < count; index++) {
+        results[index].has_value = 0;
+        results[index].error = *return_value;
+        s7cp_buf_clear(&results[index].value);
+    }
+    return S7COMMPLUS_ERR_PLC;
+}
+
+/* ReturnValue code 19 (SERVICE_EXECUTED_WITH_PARTIAL_ERROR) with source 0 (bits 39..32),
+ * as protocol.ReturnValue.from_int splits it. */
+static int is_partial_error(uint64_t return_value) {
+    return ((return_value >> 32) & 0xffu) == 0 && (return_value & 0xffffu) == 19;
+}
+
+s7commplus_status s7cp_parse_write_reply(const uint8_t *payload, size_t size, size_t count, uint64_t *errors,
+                                         uint64_t *return_value) {
+    s7cp_reader reader = s7cp_reader_make(payload, size);
+    size_t error_count = 0;
+    for (size_t index = 0; index < count; index++) errors[index] = 0;
+    S7CP_TRY(s7cp_read_vlq_u64(&reader, return_value));
+    s7commplus_status status = S7COMMPLUS_OK;
+    while (s7cp_reader_left(&reader) > 0) {
+        uint32_t item;
+        uint64_t error;
+        status = s7cp_read_vlq_u32(&reader, &item);
+        if (status != S7COMMPLUS_OK || item == 0) break;
+        status = s7cp_read_vlq_u64(&reader, &error);
+        if (status != S7COMMPLUS_OK) break;
+        if (item > count || errors[item - 1] != 0) {
+            status = S7COMMPLUS_ERR_PROTOCOL;
+            break;
+        }
+        errors[item - 1] = error != 0 ? error : 1;
+        error_count++;
+    }
+    if (*return_value == 0) {
+        if (status != S7COMMPLUS_OK) return status;
+        return error_count > 0 ? S7COMMPLUS_ERR_PLC : S7COMMPLUS_OK;
+    }
+    if (is_partial_error(*return_value) && status == S7COMMPLUS_OK && error_count > 0) return S7COMMPLUS_ERR_PLC;
+    for (size_t index = 0; index < count; index++) errors[index] = *return_value;
+    return S7COMMPLUS_ERR_PLC;
+}
+
+void s7cp_encode_explore_request(s7cp_buf *out, uint32_t explore_id, const uint32_t *attributes, size_t count) {
+    s7cp_buf_u32(out, explore_id);
+    s7cp_buf_vlq_u32(out, 0); /* ExploreRequestId */
+    s7cp_buf_u8(out, 1);      /* ExploreChildsRecursive */
+    s7cp_buf_u8(out, 1);
+    s7cp_buf_u8(out, 0); /* ExploreParents */
+    s7cp_buf_u8(out, 0); /* filter objects */
+    s7cp_buf_vlq_u32(out, (uint32_t)count);
+    for (size_t index = 0; index < count; index++) s7cp_buf_vlq_u32(out, attributes[index]);
+    s7cp_buf_u32(out, 0);
+    s7cp_buf_u8(out, 0);
+}
+
+s7commplus_status s7cp_check_system_event(const uint8_t *payload, size_t size, int64_t *return_value) {
+    *return_value = 0;
+    if (size < 16) return S7COMMPLUS_ERR_PROTOCOL;
+    if (size == 16) return S7COMMPLUS_OK;
+    if (size < 20 || s7cp_get_u32(payload + 16) != S7COMMPLUS_DT_STRUCT) return S7COMMPLUS_OK;
+    if (size < 24) return S7COMMPLUS_ERR_PROTOCOL;
+    size_t offset = 24;
+    while (offset + 4 <= size) {
+        uint32_t member = s7cp_get_u32(payload + offset);
+        offset += 4;
+        if (member == 0) break;
+        if (offset + 4 > size) return S7COMMPLUS_ERR_PROTOCOL;
+        uint8_t flags = payload[offset + 1];
+        uint8_t datatype = payload[offset + 3];
+        offset += 4;
+        if (flags != 0) return S7COMMPLUS_ERR_PROTOCOL;
+        size_t width = s7commplus_datatype_width(datatype);
+        if (width == 0 || offset + width > size) return S7COMMPLUS_ERR_PROTOCOL;
+        if (member == 40305) {
+            if (datatype != S7COMMPLUS_DT_LINT) return S7COMMPLUS_ERR_PROTOCOL;
+            int64_t value = (int64_t)s7cp_get_u64(payload + offset);
+            if (value < 0) {
+                *return_value = value;
+                return S7COMMPLUS_ERR_PROTOCOL;
+            }
+            return S7COMMPLUS_OK;
+        }
+        offset += width;
+    }
+    return S7COMMPLUS_ERR_PROTOCOL;
+}
