@@ -1,0 +1,97 @@
+/* Decoder oracle for the lean-s7commplus conformance corpus: reads `KIND HEX` lines and
+ * answers `ok RESULT CONSUMED` or `err`, as DecodeMain.lean does. Kinds this library
+ * does not decode yet answer `err`. */
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "s7commplus/vlq.h"
+
+static int hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void answer(char *line, uint8_t *buffer) {
+    size_t length = strlen(line);
+    while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == '\r' || line[length - 1] == ' ')) {
+        line[--length] = '\0';
+    }
+    char *hex = strchr(line, ' ');
+    size_t size = 0;
+    if (hex != NULL) {
+        *hex++ = '\0';
+        if (strchr(hex, ' ') != NULL || strlen(hex) % 2 != 0) {
+            puts("err");
+            return;
+        }
+        for (size_t index = 0; hex[2 * index] != '\0'; index++) {
+            int high = hex_value(hex[2 * index]), low = hex_value(hex[2 * index + 1]);
+            if (high < 0 || low < 0) {
+                puts("err");
+                return;
+            }
+            buffer[size++] = (uint8_t)(high * 16 + low);
+        }
+    }
+    size_t consumed;
+    if (strcmp(line, "u32") == 0) {
+        uint32_t value;
+        if (s7commplus_vlq_decode_u32(buffer, size, &value, &consumed) == S7COMMPLUS_OK) {
+            printf("ok %" PRIu32 " %zu\n", value, consumed);
+            return;
+        }
+    } else if (strcmp(line, "u64") == 0) {
+        uint64_t value;
+        if (s7commplus_vlq_decode_u64(buffer, size, &value, &consumed) == S7COMMPLUS_OK) {
+            printf("ok %" PRIu64 " %zu\n", value, consumed);
+            return;
+        }
+    } else if (strcmp(line, "i32") == 0) {
+        int32_t value;
+        if (s7commplus_vlq_decode_i32(buffer, size, &value, &consumed) == S7COMMPLUS_OK) {
+            printf("ok %" PRId32 " %zu\n", value, consumed);
+            return;
+        }
+    } else if (strcmp(line, "i64") == 0) {
+        int64_t value;
+        if (s7commplus_vlq_decode_i64(buffer, size, &value, &consumed) == S7COMMPLUS_OK) {
+            printf("ok %" PRId64 " %zu\n", value, consumed);
+            return;
+        }
+    }
+    puts("err");
+}
+
+int main(void) {
+    size_t capacity = 1 << 16;
+    char *line = malloc(capacity);
+    uint8_t *buffer = malloc(capacity / 2 + 1);
+    if (line == NULL || buffer == NULL) return 1;
+    for (;;) {
+        size_t length = 0;
+        int c;
+        while ((c = getchar()) != EOF && c != '\n') {
+            if (length + 2 >= capacity) {
+                capacity *= 2;
+                char *grown_line = realloc(line, capacity);
+                uint8_t *grown_buffer = realloc(buffer, capacity / 2 + 1);
+                if (grown_line == NULL || grown_buffer == NULL) return 1;
+                line = grown_line;
+                buffer = grown_buffer;
+            }
+            line[length++] = (char)c;
+        }
+        if (c == EOF && length == 0) break;
+        line[length] = '\0';
+        answer(line, buffer);
+        if (c == EOF) break;
+    }
+    fflush(stdout);
+    free(line);
+    free(buffer);
+    return 0;
+}

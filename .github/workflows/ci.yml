@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (with sanitizers on Linux and macOS)
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmake -S . -B build
+          else
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all" -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
+          fi
+          cmake --build build --config Debug
+      - run: ctest --test-dir build -C Debug --output-on-failure
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Fetch the conformance corpus at CORPUS_PIN
+        run: |
+          git clone --quiet https://github.com/gijzelaerr/lean-s7commplus .corpus
+          git -C .corpus checkout --quiet "$(cat CORPUS_PIN)"
+      - name: The C and C++ decoder oracles pass the conformance corpus
+        run: |
+          for name in s7commplus-decode-oracle s7commplus-decode-oracle-cpp; do
+            oracle=$(find build -type f \( -name "$name" -o -name "$name.exe" \) | head -1)
+            python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" "$oracle"
+          done
