@@ -14,16 +14,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "s7commplus/status.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-typedef enum s7commplus_status {
-    S7COMMPLUS_OK = 0,
-    S7COMMPLUS_ERR_TRUNCATED = -1,  /* the input ends inside the value */
-    S7COMMPLUS_ERR_TOO_LONG = -2,   /* more groups than the type allows */
-    S7COMMPLUS_ERR_RANGE = -3       /* the value does not fit the type */
-} s7commplus_status;
 
 /* Each decoder reads from data[0..size), stores the value and the number of bytes read
  * on success, and leaves both untouched on failure. */
@@ -31,6 +26,14 @@ s7commplus_status s7commplus_vlq_decode_u32(const uint8_t *data, size_t size, ui
 s7commplus_status s7commplus_vlq_decode_u64(const uint8_t *data, size_t size, uint64_t *value, size_t *consumed);
 s7commplus_status s7commplus_vlq_decode_i32(const uint8_t *data, size_t size, int32_t *value, size_t *consumed);
 s7commplus_status s7commplus_vlq_decode_i64(const uint8_t *data, size_t size, int64_t *value, size_t *consumed);
+
+/* The shortest encoding of each value, as the Python reference and the PLC send it, into
+ * `out`, which must hold S7COMMPLUS_VLQ_MAX (9) bytes. Return the number of bytes written. */
+#define S7COMMPLUS_VLQ_MAX 9
+size_t s7commplus_vlq_encode_u32(uint32_t value, uint8_t *out);
+size_t s7commplus_vlq_encode_u64(uint64_t value, uint8_t *out);
+size_t s7commplus_vlq_encode_i32(int32_t value, uint8_t *out);
+size_t s7commplus_vlq_encode_i64(int64_t value, uint8_t *out);
 
 #ifdef __cplusplus
 }

@@ -22,7 +22,7 @@ private:
         case S7COMMPLUS_ERR_TRUNCATED: return "input ends inside the value";
         case S7COMMPLUS_ERR_TOO_LONG: return "VLQ has more groups than the type allows";
         case S7COMMPLUS_ERR_RANGE: return "value does not fit the type";
-        default: return "decode error";
+        default: return s7commplus_status_string(status);
         }
     }
     s7commplus_status status_;

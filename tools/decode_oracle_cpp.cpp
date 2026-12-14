@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "s7commplus/pvalue.hpp"
 #include "s7commplus/vlq.hpp"
 
 namespace {
@@ -52,6 +53,17 @@ std::string answer(const std::string& line) {
         if (kind == "u64") return ok(s7commplus::vlq::decode_u64(data.data(), data.size()));
         if (kind == "i32") return ok(s7commplus::vlq::decode_i32(data.data(), data.size()));
         if (kind == "i64") return ok(s7commplus::vlq::decode_i64(data.data(), data.size()));
+        if (kind == "pvalue") {
+            auto decoded = s7commplus::decode_pvalue(data.data(), data.size());
+            std::ostringstream out;
+            out << "ok ";
+            for (std::uint8_t byte : decoded.value.raw()) {
+                static const char digits[] = "0123456789abcdef";
+                out << digits[byte >> 4] << digits[byte & 15];
+            }
+            out << ' ' << decoded.consumed;
+            return out.str();
+        }
     } catch (const s7commplus::DecodeError&) {
     }
     return "err";
