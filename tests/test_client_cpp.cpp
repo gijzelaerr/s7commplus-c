@@ -40,6 +40,21 @@ int main() {
     } catch (const s7commplus::DecodeError& error) {
         CHECK(error.status() == S7COMMPLUS_ERR_UNSUPPORTED);
     }
+    CHECK(client.protection_level() == -1);
+    try {
+        client.authenticate("secret");
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+    CHECK(s7commplus::decide_legitimation_mode("1;6ES7 512-1DK01-0AB0 ;V2.9") == s7commplus::LegitimationMode::Legacy);
+    const std::vector<std::uint8_t> challenge(20, 0x01);
+    CHECK(s7commplus::legacy_legitimation_response("secret", challenge).size() == 20);
+    const std::uint8_t oms[32] = {};
+    CHECK(s7commplus::new_legitimation_response("secret", "", challenge, oms).size() == 48);
+    const std::uint8_t level_reply[] = {0x00, 0x00, 0x04, 0x02};
+    CHECK(s7commplus::decode_protection_level(level_reply, sizeof level_reply) == 2);
+
     std::puts("client C++ tests passed");
     return 0;
 }

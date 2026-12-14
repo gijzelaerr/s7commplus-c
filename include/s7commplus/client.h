@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "s7commplus/legitimation.h"
 #include "s7commplus/pvalue.h"
 #include "s7commplus/status.h"
 
@@ -34,6 +35,8 @@ typedef struct s7commplus_connect_options {
     const char *tls_cert_file;   /* PEM client certificate, with tls_key_file */
     const char *tls_key_file;
     const char *tls_cert_fingerprint; /* expected SHA-256 of the PLC certificate, hex (":", "-", " " allowed) */
+    const char *password;        /* over TLS: legitimate with it after connecting (s7commplus_client_authenticate) */
+    const char *username;        /* with password: a UMAC user of the new exchange; NULL or "" for the access-level password */
 } s7commplus_connect_options;
 
 /* Fill `options` with the defaults; set at least `host`. */
@@ -60,6 +63,20 @@ const char *s7commplus_client_device_string(const s7commplus_client *client);
 s7commplus_status s7commplus_client_peer_certificate_fingerprint(s7commplus_client *client, uint8_t out[32]);
 /* The TLS OMS exporter secret (RFC 8446 exporter "EXPERIMENTAL_OMS", 32 bytes). */
 s7commplus_status s7commplus_client_oms_secret(s7commplus_client *client, uint8_t out[32]);
+
+/* The session's effective protection level (S7COMMPLUS_ACCESS_*, lower is more
+ * privileged), read after connecting and after a legitimation; -1 when the PLC reports
+ * none or the client is not connected. */
+long s7commplus_client_protection_level(const s7commplus_client *client);
+
+/* Password legitimation of a TLS session. The firmware in the device string picks the
+ * legacy (SHA-1 XOR) or the new (AES-256-CBC with the OMS secret) exchange; `username`
+ * (NULL or "" for the access-level password) needs the new one. Nothing is sent when the
+ * session already has full access or `password` is empty. The protection level read
+ * afterwards must have dropped: S7COMMPLUS_ERR_AUTH when the PLC refused the password.
+ * connect() calls this when its options carry a password and TLS is active. */
+s7commplus_status s7commplus_client_authenticate(s7commplus_client *client, const char *password,
+                                                 const char *username);
 
 const char *s7commplus_client_last_error(const s7commplus_client *client);
 uint64_t s7commplus_client_last_return_value(const s7commplus_client *client);

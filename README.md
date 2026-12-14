@@ -10,11 +10,11 @@ C API and lives here so that a fix in C reaches C++ in the same commit. Pass
 
 **Status:** a working client for S7CommPlus V1 (without the SessionKey handshake) and for
 V2 over TLS: the session setup, DB and memory-area reads and writes by byte offset (one item
-or many, split by the batch limits), symbolic reads and writes by LID path, and EXPLORE. It
+or many, split by the batch limits), symbolic reads and writes by LID path, EXPLORE, and
+password legitimation of TLS sessions (the legacy and the new exchange). It
 is tested against the [s7commplus](https://github.com/gijzelaerr/s7commplus) emulator on
 Linux, macOS and Windows, not yet against a real PLC. Still to come: browsing and tag names,
-the V1 SessionKey handshake and V3 integrity, password legitimation, subscriptions and
-alarms. Do not connect this to production equipment: test only against an isolated,
+the V1 SessionKey handshake and V3 integrity, subscriptions and alarms. Do not connect this to production equipment: test only against an isolated,
 non-safety-critical controller.
 
 ## Build
@@ -57,15 +57,25 @@ std::vector<std::uint8_t> data = client.db_read(1, 0, 4);  // throws s7commplus:
 client.db_write(1, 0, {0x01, 0x02, 0x03, 0x04});
 ```
 
+A PLC with access protection needs a password: set `options.password` (and, for a UMAC
+user on firmware with the new exchange, `options.username`) and `connect()` legitimates the
+TLS session, or call `s7commplus_client_authenticate()` later. The firmware in the PLC's
+device string picks the exchange, and the protection level read afterwards
+(`s7commplus_client_protection_level()`) confirms it; a refused password returns
+`S7COMMPLUS_ERR_AUTH`. SHA-1, SHA-256 and AES-256 are built in, so this needs nothing
+beyond the OpenSSL the TLS session already uses.
+
 `s7commplus-cli` runs the same operations from the command line, for example
-`s7commplus-cli --tls 192.168.0.1 102 read 1 0 4`; see `tools/cli.c` for its commands.
+`s7commplus-cli --tls 192.168.0.1 102 read 1 0 4`; see `tools/cli.c` for its commands. It
+takes a password from the `S7COMMPLUS_PASSWORD` environment variable.
 
 ## Tests
 
 `ctest` runs byte-exact checks of the request encoders against the Python reference's
 bytes and the reply parsers against malformed and truncated input. CI also runs
-`integration/emulator_test.py`, which starts the Python emulator (V1, and V2 over TLS with
-a generated certificate) and drives the CLI and the C++ example against it:
+`integration/emulator_test.py`, which starts the Python emulator (V1, V2 over TLS with
+a generated certificate, and password-protected V2 PLCs of both legitimation exchanges)
+and drives the CLI and the C++ example against it:
 
 ```console
 python -m pip install "s7commplus @ git+https://github.com/gijzelaerr/s7commplus"

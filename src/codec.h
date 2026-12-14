@@ -55,6 +55,9 @@
 #define S7CP_ID_SERVER_SESSION_ROLES 305u
 #define S7CP_ID_SERVER_SESSION_VERSION 306u
 #define S7CP_ID_PAOM_STRING 319u
+#define S7CP_ID_SERVER_SESSION_RESPONSE 304u
+#define S7CP_ID_EFFECTIVE_PROTECTION_LEVEL 1842u
+#define S7CP_ID_LEGITIMATE 1846u
 #define S7CP_ID_OBJECT_QUALIFIER 1256u
 #define S7CP_ID_PARENT_RID 1257u
 #define S7CP_ID_COMPOSITION_AID 1258u
@@ -100,10 +103,6 @@ typedef struct s7cp_create_object_reply {
 /* Parse a CreateObject reply after its 10-byte header. */
 s7commplus_status s7cp_parse_create_object_reply(const uint8_t *body, size_t size, s7cp_create_object_reply *reply);
 
-/* Find the device string (ServerSessionVersion element 319) in a raw ServerSessionVersion;
- * returns its length and sets *text, or returns 0. */
-size_t s7cp_session_version_string(const uint8_t *raw, size_t size, const uint8_t **text);
-
 void s7cp_encode_object_qualifier(s7cp_buf *out, uint8_t protocol_version);
 /* An ItemAddress; returns its field count. */
 uint32_t s7cp_encode_item_address(s7cp_buf *out, uint32_t area, uint32_t sub_area, const uint32_t *lids,
@@ -138,6 +137,13 @@ s7commplus_status s7cp_parse_read_reply(const uint8_t *payload, size_t size, siz
 /* Parse a SetMultiVariables reply: errors[i] is the PLC error of item i + 1, 0 when written. */
 s7commplus_status s7cp_parse_write_reply(const uint8_t *payload, size_t size, size_t count, uint64_t *errors,
                                          uint64_t *return_value);
+
+/* GetVarSubStreamed of one attribute of `object_id` (the session): the challenge (303)
+ * or the effective protection level (1842). The IntegrityId goes before the last 4 bytes. */
+void s7cp_encode_get_var_substreamed(s7cp_buf *out, uint32_t object_id, uint32_t address);
+/* SetVariable of one attribute to an encoded PValue. The IntegrityId goes before the last 4 bytes. */
+void s7cp_encode_set_variable(s7cp_buf *out, uint32_t object_id, uint32_t address, const uint8_t *value,
+                              size_t value_size);
 
 void s7cp_encode_explore_request(s7cp_buf *out, uint32_t explore_id, const uint32_t *attributes, size_t count);
 

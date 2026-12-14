@@ -16,6 +16,8 @@ add_library(s7commplus
   src/buffer.c
   src/client.c
   src/codec.c
+  src/crypto.c
+  src/legitimation.c
   src/pvalue.c
   src/status.c
   src/tls_openssl.c
@@ -78,6 +80,10 @@ if(PROJECT_IS_TOP_LEVEL)
   target_link_libraries(test_codec PRIVATE s7commplus)
   target_include_directories(test_codec PRIVATE src)
   add_test(NAME codec COMMAND test_codec)
+  add_executable(test_legitimation tests/test_legitimation.c)
+  target_link_libraries(test_legitimation PRIVATE s7commplus)
+  target_include_directories(test_legitimation PRIVATE src)
+  add_test(NAME legitimation COMMAND test_legitimation)
   if(S7COMMPLUS_CXX)
     add_executable(test_vlq_cpp tests/test_vlq_cpp.cpp)
     target_link_libraries(test_vlq_cpp PRIVATE s7commplus_cpp)

@@ -3,9 +3,15 @@
  *   s7commplus-cli [OPTIONS] HOST PORT COMMAND [ARGS...]
  *
  * Options: --tls, --ca FILE, --cert FILE, --key FILE, --pin SHA256HEX, --timeout MS,
- *          --tsap NAME, --max-items N, --max-bytes N
+ *          --tsap NAME, --max-items N, --max-bytes N, --user NAME
+ * The password to legitimate with after connecting (TLS only) comes from the
+ * S7COMMPLUS_PASSWORD environment variable, so that it stays out of the process list.
  * Commands:
- *   info                                   protocol version, session id, TLS, device
+ *   info                                   protocol version, session id, TLS, device,
+ *                                          protection level
+ *   authenticate [USER]                    legitimate with each line of standard input
+ *                                          as a password, in order; one line per
+ *                                          attempt: "ok LEVEL" or "refused"
  *   read DB START SIZE                     hex of the bytes
  *   write DB START HEX
  *   read-multi DB:START:SIZE...            one line per item: hex, or "error 0x..."
@@ -26,7 +32,8 @@
 
 static int usage(void) {
     fputs("usage: s7commplus-cli [--tls] [--ca FILE] [--cert FILE] [--key FILE] [--pin HEX] [--timeout MS]\n"
-          "                      [--tsap NAME] [--max-items N] [--max-bytes N] HOST PORT COMMAND [ARGS...]\n",
+          "                      [--tsap NAME] [--max-items N] [--max-bytes N] [--user NAME]\n"
+          "                      HOST PORT COMMAND [ARGS...]\n",
           stderr);
     return 2;
 }
@@ -98,10 +105,29 @@ static int run(s7commplus_client *client, int argc, char **argv) {
     int ok = 1;
     s7commplus_status status;
     if (strcmp(command, "info") == 0 && argc == 1) {
-        printf("protocol V%d\nsession 0x%08x\ntls %s\ndevice %s\n", s7commplus_client_protocol_version(client),
-               s7commplus_client_session_id(client), s7commplus_client_tls_active(client) ? "yes" : "no",
-               s7commplus_client_device_string(client));
+        printf("protocol V%d\nsession 0x%08x\ntls %s\ndevice %s\nprotection %ld\n",
+               s7commplus_client_protocol_version(client), s7commplus_client_session_id(client),
+               s7commplus_client_tls_active(client) ? "yes" : "no", s7commplus_client_device_string(client),
+               s7commplus_client_protection_level(client));
         return 0;
+    }
+    if (strcmp(command, "authenticate") == 0 && argc <= 2) {
+        char line[512];
+        int code = 0;
+        while (fgets(line, sizeof line, stdin) != NULL) {
+            line[strcspn(line, "\r\n")] = '\0';
+            status = s7commplus_client_authenticate(client, line, argc == 2 ? argv[1] : NULL);
+            if (status == S7COMMPLUS_OK) {
+                printf("ok %ld\n", s7commplus_client_protection_level(client));
+            } else if (status == S7COMMPLUS_ERR_AUTH) {
+                puts("refused");
+            } else {
+                code = failure(client, status);
+                break;
+            }
+        }
+        memset(line, 0, sizeof line);
+        return code;
     }
     if (strcmp(command, "read") == 0 && argc == 4) {
         uint16_t db = (uint16_t)number(argv[1], &ok);
@@ -256,12 +282,14 @@ int main(int argc, char **argv) {
         else if (strcmp(option, "--timeout") == 0) options.timeout_ms = (int)number(value, &ok);
         else if (strcmp(option, "--max-items") == 0) max_items = (size_t)number(value, &ok);
         else if (strcmp(option, "--max-bytes") == 0) max_bytes = (size_t)number(value, &ok);
+        else if (strcmp(option, "--user") == 0) options.username = value;
         else return usage();
     }
     if (!ok || argc - index < 3) return usage();
     options.host = argv[index];
     options.port = (uint16_t)number(argv[index + 1], &ok);
     if (!ok) return usage();
+    options.password = getenv("S7COMMPLUS_PASSWORD");
     s7commplus_client *client = s7commplus_client_new();
     if (client == NULL) return 1;
     s7commplus_client_set_batch_limits(client, max_items, max_bytes);
