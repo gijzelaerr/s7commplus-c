@@ -1,14 +1,19 @@
 """Run s7commplus-cli against the Python s7commplus emulator.
 
-    python integration/emulator_test.py build/s7commplus-cli [build/s7commplus-example-cpp]
+    python integration/emulator_test.py [--fixtures DIR] build/s7commplus-cli [build/s7commplus-example-cpp]
 
 Needs the s7commplus package (the emulator) and, for the TLS cases, cryptography; a CLI
 built without TLS skips them. Each case starts its own emulator on a free port.
+
+The browse case compares the CLI's tag list with the Python client's browse() on the same
+emulator. With --fixtures (the tests/fixtures directory of an s7commplus checkout) it also
+serves the type information captured from an S7-1500 (s7_1500_db_alltypes_std.py).
 """
 
 from __future__ import annotations
 
 import datetime
+import importlib.util
 import ipaddress
 import os
 import subprocess
@@ -17,11 +22,12 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from s7commplus import Server
+from s7commplus import Client, Server
 from s7commplus.protocol import ProtocolVersion
 
 CLI = ""
 EXAMPLE = ""
+FIXTURES: Path | None = None
 TIMEOUT = 30
 
 
@@ -227,14 +233,92 @@ def case_legitimation() -> None:
             server.stop()
 
 
+def python_browse(port: int) -> list[str]:
+    """The Python client's browse(), in the CLI's tab-separated format."""
+    client = Client()
+    client.connect("127.0.0.1", port=port)
+    try:
+        lines = []
+        for v in client.browse():
+            dimensions = ",".join(f"{lower}:{count}" for lower, count in v["array_dimensions"])
+            fields = [
+                v["name"], v["access_sequence"], v["data_type"], v["opt_address"], v["opt_bitoffset"],
+                v["nonopt_address"], v["nonopt_bitoffset"], v["symbol_crc"], v["string_length"], dimensions,
+            ]
+            lines.append("\t".join(str(field) for field in fields))
+        return lines
+    finally:
+        client.disconnect()
+
+
+def compare_browse(port: int) -> int:
+    result = subprocess.run([CLI, "127.0.0.1", str(port), "browse"], capture_output=True, text=True, timeout=TIMEOUT)
+    assert result.returncode == 0, result.stderr
+    ours = result.stdout.splitlines()
+    theirs = python_browse(port)
+    if ours != theirs:
+        for index, (a, b) in enumerate(zip(ours, theirs)):
+            if a != b:
+                raise AssertionError(f"browse differs at line {index}:\n  C:      {a}\n  Python: {b}")
+        raise AssertionError(f"browse lists {len(ours)} tags, Python {len(theirs)}")
+    return len(ours)
+
+
+def case_browse() -> None:
+    server = make_server()
+    server.register_db(
+        6,
+        {
+            "speed": ("LReal", 0), "flag": ("Bool", 8, 5), "name": ("String", 10), "wide": ("WString", 266),
+            "small": ("USInt", 778), "word": ("Word", 780), "big": ("ULInt", 782),
+        },
+        size=800,
+    )
+    server.start(host="127.0.0.1", port=0)
+    try:
+        port = server.port
+        objects = [line.split("\t") for line in subprocess.run(
+            [CLI, "127.0.0.1", str(port), "objects"], capture_output=True, text=True, timeout=TIMEOUT, check=True
+        ).stdout.splitlines()]
+        assert ["8a0e0001", "2574", "1", "DB1"] in objects, objects
+        assert any(o[3] == "PLCProgram" for o in objects), objects
+        blocks = [line.split("\t")[3] for line in subprocess.run(
+            [CLI, "127.0.0.1", str(port), "datablocks"], capture_output=True, text=True, timeout=TIMEOUT, check=True
+        ).stdout.splitlines()]
+        assert blocks == ["DB1", "DB2", "DB3", "DB5", "DB6"], blocks
+        assert compare_browse(port) == 10
+    finally:
+        server.stop()
+    if FIXTURES is None:
+        print("skipping the captured type information: no --fixtures")
+        return
+    # DB_AllTypes_Std of an S7-1500 FW V2.9: arrays of Bool, Int, Strings and structs.
+    spec = importlib.util.spec_from_file_location("alltypes", FIXTURES / "s7_1500_db_alltypes_std.py")
+    assert spec is not None and spec.loader is not None
+    alltypes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(alltypes)
+    server = Server()
+    data = bytearray(alltypes.RAW_OFFSET) + bytearray(alltypes.RAW)
+    server.register_symbolic_db(41, data, 0x92000029, alltypes.EXPLORE_TYPE_INFO, {})
+    server.start(host="127.0.0.1", port=0)
+    try:
+        assert compare_browse(server.port) > 50
+    finally:
+        server.stop()
+
+
 def main() -> int:
-    global CLI, EXAMPLE
-    if len(sys.argv) not in (2, 3):
+    global CLI, EXAMPLE, FIXTURES
+    arguments = sys.argv[1:]
+    if arguments[:1] == ["--fixtures"] and len(arguments) > 1:
+        FIXTURES = Path(arguments[1])
+        arguments = arguments[2:]
+    if len(arguments) not in (1, 2):
         print(__doc__)
         return 2
-    CLI = sys.argv[1]
-    EXAMPLE = sys.argv[2] if len(sys.argv) == 3 else ""
-    cases: list[tuple[str, Callable[[], None]]] = [("V1", case_v1)]
+    CLI = arguments[0]
+    EXAMPLE = arguments[1] if len(arguments) == 2 else ""
+    cases: list[tuple[str, Callable[[], None]]] = [("V1", case_v1), ("browse", case_browse)]
     if tls_available():
         cases.append(("V2 over TLS", case_v2_tls))
         cases.append(("legitimation", case_legitimation))

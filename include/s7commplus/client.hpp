@@ -53,6 +53,29 @@ struct DbItem {
     std::uint64_t error = 0;
 };
 
+// An object of the PLC program; `block_number` is 0 for an object that is not a block.
+struct ProgramObject {
+    std::uint32_t rid = 0;
+    std::uint32_t class_id = 0;
+    std::string name;
+    std::uint32_t block_number = 0;
+    bool is_datablock = false;
+};
+
+// A readable tag, as browse() lists it.
+struct Variable {
+    std::string name;
+    std::string access_sequence;
+    std::uint32_t softdatatype = 0;
+    std::uint64_t opt_address = 0;
+    std::uint32_t opt_bitoffset = 0;
+    std::uint64_t nonopt_address = 0;
+    std::uint32_t nonopt_bitoffset = 0;
+    std::uint32_t symbol_crc = 0;
+    std::uint32_t string_length = 0;
+    std::vector<s7commplus_dimension> dimensions;
+};
+
 struct SymbolAddress {
     std::uint32_t access_area = 0;
     std::vector<std::uint32_t> lids;
@@ -158,9 +181,44 @@ public:
         return out;
     }
 
+    std::vector<ProgramObject> program_objects() { return objects(false); }
+    std::vector<ProgramObject> list_datablocks() { return objects(true); }
+
+    std::vector<Variable> browse() {
+        s7commplus_variable* variables = nullptr;
+        std::size_t count = 0;
+        check(s7commplus_browse(get(), &variables, &count));
+        std::vector<Variable> out;
+        out.reserve(count);
+        for (std::size_t i = 0; i < count; i++) {
+            const s7commplus_variable& v = variables[i];
+            out.push_back({v.name, v.access_sequence, v.softdatatype, v.opt_address, v.opt_bitoffset, v.nonopt_address,
+                           v.nonopt_bitoffset, v.symbol_crc, v.string_length,
+                           std::vector<s7commplus_dimension>(v.dimensions, v.dimensions + v.dimension_count)});
+        }
+        s7commplus_variables_free(variables, count);
+        return out;
+    }
+
     s7commplus_client* get() noexcept { return client_.get(); }
 
 private:
+    std::vector<ProgramObject> objects(bool datablocks) {
+        s7commplus_program_object* objects = nullptr;
+        std::size_t count = 0;
+        check(datablocks ? s7commplus_list_datablocks(get(), &objects, &count)
+                         : s7commplus_program_objects(get(), &objects, &count));
+        std::vector<ProgramObject> out;
+        out.reserve(count);
+        for (std::size_t i = 0; i < count; i++) {
+            const s7commplus_program_object& o = objects[i];
+            out.push_back({o.rid, o.class_id, o.name, s7commplus_program_object_number(&o),
+                           s7commplus_program_object_is_datablock(&o) != 0});
+        }
+        s7commplus_program_objects_free(objects, count);
+        return out;
+    }
+
     static const char* optional(const std::string& text) { return text.empty() ? nullptr : text.c_str(); }
 
     static s7commplus_symbol_address native(const SymbolAddress& address) {

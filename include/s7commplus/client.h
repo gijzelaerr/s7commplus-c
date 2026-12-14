@@ -17,6 +17,7 @@
 #include "s7commplus/legitimation.h"
 #include "s7commplus/pvalue.h"
 #include "s7commplus/status.h"
+#include "s7commplus/typeinfo.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -141,6 +142,33 @@ s7commplus_status s7commplus_explore(s7commplus_client *client, uint32_t explore
                                      size_t attribute_count, uint8_t **reply, size_t *reply_size);
 
 void s7commplus_free(void *memory);
+
+/* An object of the PLC program: a block, a UDT or an object that holds them. */
+typedef struct s7commplus_program_object {
+    uint32_t rid;      /* RelationId, e.g. 0x8A0E0001 for DB 1 */
+    uint32_t class_id; /* 2574 for a data block */
+    char *name;        /* UTF-8, "" when the PLC sent none */
+    int has_block_number;
+    uint32_t block_number;
+} s7commplus_program_object;
+
+/* Every object of the PLC program (an EXPLORE of the program asking for names and block
+ * numbers), children before their parent. Free with s7commplus_program_objects_free. */
+s7commplus_status s7commplus_program_objects(s7commplus_client *client, s7commplus_program_object **objects,
+                                             size_t *count);
+/* The data blocks among the program objects. */
+s7commplus_status s7commplus_list_datablocks(s7commplus_client *client, s7commplus_program_object **blocks,
+                                             size_t *count);
+void s7commplus_program_objects_free(s7commplus_program_object *objects, size_t count);
+int s7commplus_program_object_is_datablock(const s7commplus_program_object *object);
+/* The block number: the one the PLC sent, else for a data block the low 16 bits of its
+ * RID; 0 for an object that is not a block. */
+uint32_t s7commplus_program_object_number(const s7commplus_program_object *object);
+
+/* Every readable tag of the data blocks and process areas, from the PLC's type
+ * information, as the reference's browse(): names, access sequences for symbolic reads,
+ * datatypes and offsets. Free with s7commplus_variables_free. */
+s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variable **variables, size_t *count);
 
 #ifdef __cplusplus
 }

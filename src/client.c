@@ -11,6 +11,7 @@
 #include "codec.h"
 #include "tls.h"
 #include "transport.h"
+#include "typeinfo_internal.h"
 
 #define LOCAL_TSAP 0x0600u
 #define MAX_REASSEMBLED_BYTES (16u * 1024u * 1024u)
@@ -1103,4 +1104,118 @@ s7commplus_status s7commplus_explore(s7commplus_client *client, uint32_t explore
     *reply = answer.data;
     *reply_size = answer.size;
     return S7COMMPLUS_OK;
+}
+
+/* --- The program and its tags --- */
+
+#define ID_DB_CLASS 2574u
+#define ID_BLOCK_BLOCK_NUMBER 2521u
+#define ID_OMS_TYPE_INFO_CONTAINER 537u
+
+int s7commplus_program_object_is_datablock(const s7commplus_program_object *object) {
+    return object->class_id == ID_DB_CLASS && (object->rid >> 16) == 0x8a0eu;
+}
+
+uint32_t s7commplus_program_object_number(const s7commplus_program_object *object) {
+    if (object->has_block_number) return object->block_number;
+    return s7commplus_program_object_is_datablock(object) ? (object->rid & 0xffffu) : 0;
+}
+
+s7commplus_status s7commplus_program_objects(s7commplus_client *client, s7commplus_program_object **objects,
+                                             size_t *count) {
+    static const uint32_t attributes[2] = {S7CP_ID_OBJECT_VARIABLE_TYPE_NAME, ID_BLOCK_BLOCK_NUMBER};
+    uint8_t *reply;
+    size_t reply_size;
+    S7CP_TRY(s7commplus_explore(client, S7CP_ID_PLC_PROGRAM_RID, attributes, 2, &reply, &reply_size));
+    s7commplus_status status = s7cp_parse_program_objects(reply, reply_size, objects, count);
+    free(reply);
+    if (status != S7COMMPLUS_OK) return failed(client, status, "reading the program objects");
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_list_datablocks(s7commplus_client *client, s7commplus_program_object **blocks,
+                                             size_t *count) {
+    s7commplus_program_object *objects;
+    size_t total;
+    S7CP_TRY(s7commplus_program_objects(client, &objects, &total));
+    size_t kept = 0;
+    for (size_t i = 0; i < total; i++) {
+        if (s7commplus_program_object_is_datablock(&objects[i])) {
+            objects[kept++] = objects[i];
+        } else {
+            free(objects[i].name);
+        }
+    }
+    *blocks = objects;
+    *count = kept;
+    return S7COMMPLUS_OK;
+}
+
+/* The type-info RID of a data block: the first 4 bytes of its LID 1, 0 when it has none. */
+static s7commplus_status type_info_rid(s7commplus_client *client, uint32_t rid, uint32_t *out) {
+    static const uint32_t lid = 1;
+    s7commplus_symbol_address address = {rid, &lid, 1, 0};
+    uint8_t *value = NULL;
+    size_t size = 0;
+    *out = 0;
+    s7commplus_status status = s7commplus_read_symbolic(client, &address, &value, &size);
+    if (status == S7COMMPLUS_OK) {
+        if (size >= 4) *out = s7cp_get_u32(value);
+        free(value);
+        return S7COMMPLUS_OK;
+    }
+    /* An item the PLC refuses, such as a DB only in load memory, is skipped. */
+    return status == S7COMMPLUS_ERR_PLC ? S7COMMPLUS_OK : status;
+}
+
+s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variable **variables, size_t *count) {
+    static const struct {
+        const char *name;
+        uint32_t access_rid, type_info_rid;
+    } areas[] = {
+        {"IArea", 0x50, 0x90010000u}, {"QArea", 0x51, 0x90020000u},      {"MArea", 0x52, 0x90030000u},
+        {"S7Timers", 0x54, 0x90050000u}, {"S7Counters", 0x53, 0x90060000u},
+    };
+    *variables = NULL;
+    *count = 0;
+    s7commplus_program_object *blocks;
+    size_t block_count;
+    S7CP_TRY(s7commplus_list_datablocks(client, &blocks, &block_count));
+    size_t area_count = sizeof areas / sizeof areas[0];
+    s7commplus_type_root *roots = malloc((block_count + area_count) * sizeof *roots);
+    if (roots == NULL) {
+        s7commplus_program_objects_free(blocks, block_count);
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
+    size_t root_count = 0;
+    s7commplus_status status = S7COMMPLUS_OK;
+    for (size_t i = 0; i < block_count && status == S7COMMPLUS_OK; i++) {
+        if (s7commplus_program_object_number(&blocks[i]) == 0 || blocks[i].rid == 0) continue;
+        uint32_t rid;
+        status = type_info_rid(client, blocks[i].rid, &rid);
+        if (status != S7COMMPLUS_OK || rid == 0) continue;
+        roots[root_count].name = blocks[i].name;
+        roots[root_count].access_rid = blocks[i].rid;
+        roots[root_count].type_info_rid = rid;
+        root_count++;
+    }
+    for (size_t i = 0; i < area_count; i++) {
+        roots[root_count].name = areas[i].name;
+        roots[root_count].access_rid = areas[i].access_rid;
+        roots[root_count].type_info_rid = areas[i].type_info_rid;
+        root_count++;
+    }
+    uint8_t *reply = NULL;
+    size_t reply_size = 0;
+    if (status == S7COMMPLUS_OK) {
+        status = s7commplus_explore(client, ID_OMS_TYPE_INFO_CONTAINER, NULL, 0, &reply, &reply_size);
+    }
+    if (status == S7COMMPLUS_OK) {
+        status = s7commplus_build_variables(reply, reply_size, roots, root_count, variables, count);
+        if (status != S7COMMPLUS_OK) failed(client, status, "reading the type information");
+    }
+    free(reply);
+    free(roots);
+    s7commplus_program_objects_free(blocks, block_count);
+    return status;
 }
