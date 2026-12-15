@@ -47,6 +47,8 @@ typedef struct s7commplus_connect_options {
     const char *session_key_fingerprint;
     long session_key_renewal_ms; /**< renew the SessionKey this often; 0: every 25 minutes, < 0: never */
     const uint8_t *test_key2;    /**< 24 bytes; emulator tests only: a fixed key2 instead of a random one */
+    int auto_reconnect;          /**< retry reads once on a new session after a lost connection, see
+                                      s7commplus_client_set_auto_reconnect */
 } s7commplus_connect_options;
 
 /** Fill `options` with the defaults; set at least `host`. */
@@ -62,8 +64,31 @@ s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7c
 const char *s7commplus_client_session_key_fingerprint(const s7commplus_client *client);
 /** Renew the V1 SessionKey now (the client also does it by itself, see session_key_renewal_ms). */
 s7commplus_status s7commplus_client_renew_session_key(s7commplus_client *client);
-/** DeleteObject (best effort) and close. Safe to call when not connected. */
+/** DeleteObject (best effort) and close. Safe to call when not connected. It also forgets
+ * the connect options (so reconnect and auto-reconnect stop), the lost subscriptions and the
+ * tag catalog. */
 void s7commplus_client_disconnect(s7commplus_client *client);
+
+/** Close this session and open a new one with the options of the last successful connect
+ * (legitimating with its password again). The data subscriptions that were live are kept
+ * for s7commplus_client_resubscribe; alarm subscriptions must be created again, and
+ * notifications from the gap are lost. The tag catalog and batch limits carry over. A
+ * failed attempt leaves the client disconnected and can be repeated once the PLC is back.
+ * S7COMMPLUS_ERR_NOT_CONNECTED before connect and after disconnect. */
+s7commplus_status s7commplus_client_reconnect(s7commplus_client *client);
+/** How many times the client has reconnected; a change means a new session. */
+uint64_t s7commplus_client_connection_generation(const s7commplus_client *client);
+
+/** Turn auto-reconnect on or off (connect's `auto_reconnect` sets it; a change outlasts
+ * reconnects). It retries the reads only (s7commplus_db_read, db_read_multi, area_read,
+ * read_symbolic, read_tag, read_tags, read_value, get_cpu_state, get_plc_time,
+ * read_identification, browse), once, after a lost connection (S7COMMPLUS_ERR_IO,
+ * S7COMMPLUS_ERR_CLOSED, or S7COMMPLUS_ERR_NOT_CONNECTED after a timeout closed the
+ * session). A write is never retried: it may have been applied. It stands down while data or
+ * alarm subscriptions depend on the session, does not reconnect within a second of its last
+ * attempt, and not after s7commplus_client_disconnect. */
+void s7commplus_client_set_auto_reconnect(s7commplus_client *client, int enabled);
+int s7commplus_client_auto_reconnect(const s7commplus_client *client);
 
 int s7commplus_client_connected(const s7commplus_client *client);
 /** The protocol version data requests use (1, 2 or 3), 0 when not connected. */
@@ -242,6 +267,26 @@ typedef struct s7commplus_subscription_diagnostics {
 
 s7commplus_status s7commplus_client_subscription_diagnostics(s7commplus_client *client, uint32_t subscription_id,
                                                              s7commplus_subscription_diagnostics *diagnostics);
+
+/** The ids of the data subscriptions that ended with an earlier session and are not yet
+ * restored: writes at most `capacity` into `ids` (NULL to count) and returns how many there are. */
+size_t s7commplus_client_lost_subscriptions(const s7commplus_client *client, uint32_t *ids, size_t capacity);
+/** Stop remembering the subscriptions lost with an earlier session. */
+void s7commplus_client_forget_lost_subscriptions(s7commplus_client *client);
+
+/** One lost subscription that s7commplus_client_resubscribe tried to create again. */
+typedef struct s7commplus_restored_subscription {
+    uint32_t old_id;
+    uint32_t new_id;           /**< the PLC's id for it now, when status is S7COMMPLUS_OK */
+    s7commplus_status status;  /**< the creation's outcome; a failed one stays lost for another try */
+} s7commplus_restored_subscription;
+
+/** Create the lost data subscriptions again, with their items and options, after a
+ * reconnect. `results` (free with free()) gets one entry per lost subscription; the return
+ * value is S7COMMPLUS_OK when all were restored, else the first failure (its message in
+ * s7commplus_client_last_error). Notifications from the gap are not replayed. */
+s7commplus_status s7commplus_client_resubscribe(s7commplus_client *client, s7commplus_restored_subscription **results,
+                                                size_t *count);
 
 /* --- Alarms --- */
 

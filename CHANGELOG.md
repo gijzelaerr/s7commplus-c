@@ -13,6 +13,7 @@ The first release.
 - Data subscriptions and alarms
 - Tag reads and writes by name, as raw bytes or typed values (`s7commplus/values.h`)
 - CPU operating state and RUN/STOP, the PLC clock, and the CPU's identification
+- Reconnect, resubscribe and automatic reconnect of reads
 - Header-only C++17 wrapper
 - `s7commplus-cli` command-line client
 - CMake package (`find_package(s7commplus)`), pkg-config file and Doxygen API reference

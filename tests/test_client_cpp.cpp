@@ -29,6 +29,31 @@ int main() {
     } catch (const s7commplus::Error& error) {
         CHECK(error.status() == S7COMMPLUS_ERR_ARGUMENT);
     }
+    // Reconnecting needs an earlier connect.
+    try {
+        client.reconnect();
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+    try {
+        client.resubscribe();
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+    CHECK(client.connection_generation() == 0);
+    CHECK(client.lost_subscriptions().empty());
+    CHECK(!client.auto_reconnect());
+    client.set_auto_reconnect(true);
+    CHECK(client.auto_reconnect());
+    try {
+        client.db_read(1, 0, 4);  // never connected: nothing to reconnect to
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+    client.set_auto_reconnect(false);
 
     const std::vector<std::uint8_t> encoded = s7commplus::encode_number(S7COMMPLUS_DT_DINT, static_cast<std::uint64_t>(-2));
     auto decoded = s7commplus::decode_pvalue(encoded.data(), encoded.size());

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -62,6 +63,7 @@ struct ConnectOptions {
     /// family; empty tries the family's bundled keys.
     std::string session_key_fingerprint;
     long session_key_renewal_ms = 0;  ///< 0: every 25 minutes, < 0: never
+    bool auto_reconnect = false;      ///< retry reads once on a new session after a lost connection
 };
 
 /// One region of a multi-item read or write: for a read, size `data` to the bytes to read;
@@ -153,8 +155,16 @@ public:
         c.username = optional(options.username);
         c.session_key_fingerprint = optional(options.session_key_fingerprint);
         c.session_key_renewal_ms = options.session_key_renewal_ms;
+        c.auto_reconnect = options.auto_reconnect ? 1 : 0;
         check(s7commplus_client_connect(get(), &c));
     }
+    /// A new session with the options of the last connect; see s7commplus_client_reconnect.
+    void reconnect() { check(s7commplus_client_reconnect(get())); }
+    std::uint64_t connection_generation() const noexcept {
+        return s7commplus_client_connection_generation(client_.get());
+    }
+    bool auto_reconnect() const noexcept { return s7commplus_client_auto_reconnect(client_.get()) != 0; }
+    void set_auto_reconnect(bool enabled) noexcept { s7commplus_client_set_auto_reconnect(get(), enabled ? 1 : 0); }
     /// Password legitimation (TLS or a V1 SessionKey session); throws Error with S7COMMPLUS_ERR_AUTH when the PLC
     /// refuses the password.
     void authenticate(const std::string& password, const std::string& username = {}) {
@@ -351,6 +361,27 @@ public:
         s7commplus_subscription_diagnostics d{};
         check(s7commplus_client_subscription_diagnostics(get(), subscription_id, &d));
         return d;
+    }
+    /// The ids of the data subscriptions lost with an earlier session and not yet restored.
+    std::vector<std::uint32_t> lost_subscriptions() const {
+        std::vector<std::uint32_t> ids(s7commplus_client_lost_subscriptions(client_.get(), nullptr, 0));
+        s7commplus_client_lost_subscriptions(client_.get(), ids.data(), ids.size());
+        return ids;
+    }
+    void forget_lost_subscriptions() noexcept { s7commplus_client_forget_lost_subscriptions(get()); }
+    /// Create the lost subscriptions again: one entry per subscription, with its new id or the
+    /// status of its failure (a failed one stays lost). Throws only when nothing could be tried.
+    std::vector<s7commplus_restored_subscription> resubscribe() {
+        s7commplus_restored_subscription* results = nullptr;
+        std::size_t count = 0;
+        s7commplus_status status = s7commplus_client_resubscribe(get(), &results, &count);
+        if (results == nullptr) {
+            if (status != S7COMMPLUS_OK) check(status);
+            return {};
+        }
+        std::vector<s7commplus_restored_subscription> out(results, results + count);
+        std::free(results);
+        return out;
     }
 
     /// Alarms. Empty language or domain lists mean every language or domain.

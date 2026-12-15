@@ -2,7 +2,7 @@
  *
  *   s7commplus-cli [OPTIONS] HOST PORT COMMAND [ARGS...]
  *
- * Options: --version (print the version and exit), --tls, --ca FILE, --cert FILE,
+ * Options: --version (print the version and exit), --tls, --auto-reconnect, --ca FILE, --cert FILE,
  *          --key FILE, --pin SHA256HEX, --timeout MS, --tsap NAME, --max-items N, --max-bytes N, --user NAME,
  *          --session-key-fingerprint FF:HHHHHHHHHHHHHHHH (the public key of a V1 SessionKey PLC
  *          that names only its key family), --test-key2 HEX (emulator tests only)
@@ -12,6 +12,12 @@
  *   info                                   protocol version, session id, TLS, device,
  *                                          protection level, session key ("-" without)
  *   renew                                  renew the V1 SessionKey now; prints "renewed"
+ *   reconnect                              a new session with the same options; prints
+ *                                          "generation N"
+ *   lost                                   "COUNT ID..." of the subscriptions lost with an
+ *                                          earlier session
+ *   forget-lost                            forget them; prints "ok"
+ *   resubscribe                            create them again: "COUNT OLD=NEW... OLD!STATUS..."
  *   cpu-state                              RUN, STOP or UNKNOWN
  *   set-state STOP|RUN [TIMEOUT_MS]        change the operating state and wait (default
  *                                          20000 ms, < 0: do not wait); prints "ok"
@@ -77,7 +83,7 @@
 #include "s7commplus/client.h"
 
 static int usage(void) {
-    fputs("usage: s7commplus-cli [--tls] [--ca FILE] [--cert FILE] [--key FILE] [--pin HEX] [--timeout MS]\n"
+    fputs("usage: s7commplus-cli [--tls] [--auto-reconnect] [--ca FILE] [--cert FILE] [--key FILE] [--pin HEX] [--timeout MS]\n"
           "                      [--tsap NAME] [--max-items N] [--max-bytes N] [--user NAME]\n"
           "                      HOST PORT COMMAND [ARGS...]\n",
           stderr);
@@ -319,6 +325,43 @@ static int run(s7commplus_client *client, int argc, char **argv) {
                s7commplus_client_tls_active(client) ? "yes" : "no", s7commplus_client_device_string(client),
                s7commplus_client_protection_level(client), key != NULL ? key : "-");
         return 0;
+    }
+    if (strcmp(command, "reconnect") == 0 && argc == 1) {
+        status = s7commplus_client_reconnect(client);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        printf("generation %llu\n", (unsigned long long)s7commplus_client_connection_generation(client));
+        return 0;
+    }
+    if (strcmp(command, "lost") == 0 && argc == 1) {
+        uint32_t ids[64];
+        size_t count = s7commplus_client_lost_subscriptions(client, ids, 64);
+        printf("%zu", count);
+        for (size_t i = 0; i < count && i < 64; i++) printf(" %lu", (unsigned long)ids[i]);
+        putchar('\n');
+        return 0;
+    }
+    if (strcmp(command, "forget-lost") == 0 && argc == 1) {
+        s7commplus_client_forget_lost_subscriptions(client);
+        puts("ok");
+        return 0;
+    }
+    if (strcmp(command, "resubscribe") == 0 && argc == 1) {
+        s7commplus_restored_subscription *results;
+        size_t count;
+        status = s7commplus_client_resubscribe(client, &results, &count);
+        if (status != S7COMMPLUS_OK && results == NULL) return failure(client, status);
+        /* One line: "old=new" per restored subscription, "old!status" per failed one. */
+        printf("%zu", count);
+        for (size_t i = 0; i < count; i++) {
+            if (results[i].status == S7COMMPLUS_OK) {
+                printf(" %lu=%lu", (unsigned long)results[i].old_id, (unsigned long)results[i].new_id);
+            } else {
+                printf(" %lu!%s", (unsigned long)results[i].old_id, s7commplus_status_string(results[i].status));
+            }
+        }
+        putchar('\n');
+        free(results);
+        return status == S7COMMPLUS_OK ? 0 : failure(client, status);
     }
     if (strcmp(command, "renew") == 0 && argc == 1) {
         status = s7commplus_client_renew_session_key(client);
@@ -740,6 +783,10 @@ int main(int argc, char **argv) {
         const char *option = argv[index];
         if (strcmp(option, "--tls") == 0) {
             options.use_tls = 1;
+            continue;
+        }
+        if (strcmp(option, "--auto-reconnect") == 0) {
+            options.auto_reconnect = 1;
             continue;
         }
         if (index + 1 >= argc) return usage();

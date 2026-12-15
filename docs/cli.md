@@ -16,6 +16,7 @@ so it stays out of the process list.
 | Option | Meaning |
 |---|---|
 | `--tls` | connect over TLS (V2 and V3 PLCs) |
+| `--auto-reconnect` | retry a read once on a new session after a lost connection |
 | `--ca FILE` | verify the PLC certificate against this PEM CA |
 | `--pin SHA256HEX` | pin the PLC certificate's SHA-256 |
 | `--cert FILE`, `--key FILE` | client certificate and key |
@@ -48,6 +49,9 @@ so it stays out of the process list.
 | `alarms [LCID,...]` | the active alarms |
 | `authenticate [USER]` | legitimate with each line of standard input in turn |
 | `renew` | renew the SessionKey |
+| `reconnect` | a new session; prints `generation N` |
+| `lost`, `forget-lost` | the count and ids of the lost subscriptions; forget them |
+| `resubscribe` | the count, then `OLD=NEW` per restored and `OLD!STATUS` per failed subscription |
 | `cpu-state` | `RUN`, `STOP` or `UNKNOWN` |
 | `set-state STOP\|RUN [TIMEOUT_MS]` | change the operating state and wait |
 | `time`, `set-time NANOSECONDS` | the PLC clock, ns since 1970 UTC |
