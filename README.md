@@ -5,7 +5,7 @@
 An unofficial S7CommPlus client for Siemens S7-1200 and S7-1500 PLCs, written in C11
 with a header-only C++17 wrapper. The core has no dependencies; TLS uses OpenSSL.
 
-- S7CommPlus V1, V1 with the SessionKey handshake, V2 over TLS and V3 integrity
+- S7CommPlus V1, V1 with the SessionKey handshake (also S7-PLCSIM Advanced), V2 over TLS and V3 integrity
 - DB and memory-area reads and writes, browsing, and typed reads and writes of tags by name
 - Password legitimation, data subscriptions and alarms
 - CPU state, RUN/STOP, the PLC clock and identification

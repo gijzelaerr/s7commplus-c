@@ -1009,6 +1009,28 @@ def case_session_key() -> None:
             finally:
                 server.stop()
 
+    # S7-PLCSIM (key family 03): the P-256 blob is checked byte for byte against s7commplus
+    # in test_session_key; here the session runs against the emulator, whose session key
+    # derives from key1 on PLCSIM (the CLI's --test-key2 fixes key1 there). The emulator
+    # does not lay out PLCSIM's write replies of a multi-request write, so only single
+    # writes are made.
+    for fragments in (None, 8):
+        label = "family 03" + (", 8-byte fragments" if fragments else "")
+        server = session_key_server("03:09013727CCBFBF3C", max_response_pdu=fragments)
+        try:
+            info = run(server.port, "info", tls=KEY2_FLAGS)
+            assert info[-2:] == ["session-key", "03:09013727CCBFBF3C"], (label, info)
+            run(server.port, "write", "2", "0", "0a0b0c0d", tls=KEY2_FLAGS)
+            assert run(server.port, "read", "2", "0", "4", tls=KEY2_FLAGS) == ["0a0b0c0d"], label
+            assert run(server.port, "read", "1", "2", "4", tls=KEY2_FLAGS, password="secret") == ["02030405"], label
+            result = subprocess.run(
+                [CLI, *KEY2_FLAGS, "127.0.0.1", str(server.port), "renew"], capture_output=True, text=True, timeout=TIMEOUT
+            )
+            assert result.returncode == 1 and "renewal" in result.stderr, (label, result.stderr)
+            run(server.port, "read", "1", "0", "1", tls=["--test-key2", "00" * 24, "--timeout", "2000"], expect=1)
+        finally:
+            server.stop()
+
     # A PLC that names only its key family: the CLI tries the family's bundled keys, one
     # session each, until the PLC accepts one (the third of family 01 here).
     server = session_key_server("01:BD426B091F08731A", family_only=True)

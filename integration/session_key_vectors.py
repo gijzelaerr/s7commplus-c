@@ -20,6 +20,8 @@ from unittest import mock
 from s7commplus import _handshake
 from s7commplus.v1_session_key import handshake, key_derivation, legitimation
 from s7commplus.v1_session_key.keys import KeyFamily, get_public_key
+from s7commplus.v1_session_key.plcsim import authenticator as plcsim_authenticator
+from s7commplus.v1_session_key.plcsim import seed as plcsim_seed
 from s7commplus.v1_session_key.real_plc import checksum, curve, fingerprint, present
 from s7commplus.v1_session_key.utils import derive_key_id
 
@@ -139,7 +141,70 @@ def generate() -> str:
             _handshake._build_v1_legitimation_payload(session_id, 5, bytes(range(248)), family),
             _handshake._build_set_variable_payload(session_id, 1830, security_key),
         ))
+    lines += plcsim_lines(version)
     return "\n".join(lines) + "\n"
+
+
+def plcsim_lines(version: bytes) -> list[str]:
+    """S7-PLCSIM (key family 03): P-256 products, the 216-byte blob, the 284-byte
+    legitimation answer, the SecurityKey struct and the patched ServerSessionVersion."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    lines: list[str] = []
+    order = plcsim_seed.ORDER
+    names = ["03:09013727CCBFBF3C", "03:5A9B6B015F48D284", "03:E90B455D3CC46013"]
+    for i in range(6):
+        s = stream(f"p256/{i}")
+        scalar = int.from_bytes(s[0:32], "big") % (order - 1) + 1
+        if i == 5:
+            scalar = order - 1  # the largest valid scalar
+        point = ec.derive_private_key(scalar, ec.SECP256R1()).public_key().public_numbers()
+        generator_product = point.x.to_bytes(32, "big") + point.y.to_bytes(32, "big")
+        lines.append(line("p256", scalar.to_bytes(32, "big"), "-", generator_product))
+        peer = get_public_key(names[i % 3])
+        x, y = int.from_bytes(peer[:32], "big"), int.from_bytes(peer[32:], "big")
+        numbers = ec.EllipticCurvePublicNumbers(x, y, ec.SECP256R1())
+        shared = ec.derive_private_key(scalar, ec.SECP256R1()).exchange(ec.ECDH(), numbers.public_key())
+        lines.append(line("p256_x", scalar.to_bytes(32, "big"), peer, shared))
+    for i in range(6):
+        name = names[i % 3]
+        public_key = get_public_key(name)
+        challenge = stream(f"plcsim-challenge/{i}")[:20]
+        s = stream(f"plcsim-blob/{i}")
+        key1, key2, iv = s[0:24], s[24:48], s[48:64]
+        scalar = (int.from_bytes(s[64:96], "big") % (order - 1) + 1).to_bytes(32, "big")
+        blob, session_key = plcsim_authenticator.authenticate(
+            challenge, public_key, key1=key1, key2=key2, iv=iv, scalar=int.from_bytes(scalar, "big")
+        )
+        lines.append(line("plcsim_blob", name, challenge, key1, key2, iv, scalar, blob, session_key))
+        password = ["", "secret", "pässwörd"][i % 3]
+        legit_challenge = stream(f"plcsim-legitimation/{i}")[:20]
+        s = stream(f"plcsim-legitimation-draws/{i}")
+        legit_iv = s[0:16]
+        legit_scalar = (int.from_bytes(s[16:48], "big") % (order - 1) + 1).to_bytes(32, "big")
+        symmetric_key = key_derivation.derive_legitimation_challenge_key(session_key)
+        challenge_key = key_derivation.derive_challenge_encryption_key(symmetric_key)
+        seed = plcsim_seed.encrypt_seed(public_key, challenge_key, int.from_bytes(legit_scalar, "big"))
+        answer = legitimation.solve_legitimate_challenge_plcsim(
+            legit_challenge, public_key, session_key, password, seed=seed, iv=legit_iv
+        )
+        lines.append(line("plcsim_legitimation_blob", name, legit_challenge, session_key,
+                          password.encode().hex() or "-", legit_iv, legit_scalar, answer))
+        security_key = _handshake._encode_security_key_struct(public_key, KeyFamily.PLCSIM, blob, session_key)
+        lines.append(line("plcsim_security_key", name, blob, session_key, security_key))
+    # The echo of a ServerSessionVersion: an S7-1500 one, and one with all four elements.
+    full = bytes.fromhex("00170000013a") + b"".join(
+        _vlq(key) + bytes([0x00, 0x04]) + _vlq(value) for key, value in ((315, 64), (316, 128), (317, 5), (318, 6))
+    ) + bytes.fromhex("823f00150341424300")
+    for raw in (version, full, full[:-4], b"\x00\x04\x01"):
+        lines.append(line("plcsim_version", raw or "-", _handshake._patch_plcsim_server_session_version(raw) or "-"))
+    return lines
+
+
+def _vlq(value: int) -> bytes:
+    from s7commplus.vlq import encode_uint32_vlq
+
+    return encode_uint32_vlq(value)
 
 
 def main() -> None:

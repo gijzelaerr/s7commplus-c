@@ -51,7 +51,15 @@ static void key_descriptor(s7cp_buf *out, const uint8_t key_id[8], uint32_t flag
     s7cp_buf_u8(out, 0x00);
 }
 
-void s7cp_encode_security_key(s7cp_buf *out, int family, const uint8_t public_key[40], const uint8_t session_key[24],
+static uint32_t public_key_flags(int family) {
+    return family == S7CP_KEY_FAMILY_PLCSIM ? 0x310u : family == S7CP_KEY_FAMILY_S7_1200 ? 0x110u : 0x010u;
+}
+
+static uint32_t symmetric_key_flags(int family) {
+    return family == S7CP_KEY_FAMILY_PLCSIM ? 0x301u : family == S7CP_KEY_FAMILY_S7_1200 ? 0x101u : 0x001u;
+}
+
+void s7cp_encode_security_key(s7cp_buf *out, int family, const uint8_t *public_key, const uint8_t session_key[24],
                               const uint8_t *blob, size_t blob_size) {
     uint8_t id[8];
     s7cp_buf_u8(out, 0x00);
@@ -65,10 +73,10 @@ void s7cp_encode_security_key(s7cp_buf *out, int family, const uint8_t public_ke
     s7cp_buf_u8(out, 0x00);
     s7cp_buf_vlq_u32(out, 1803);
     s7cp_key_id(public_key, id);
-    key_descriptor(out, id, family == S7CP_KEY_FAMILY_S7_1200 ? 0x110u : 0x010u);
+    key_descriptor(out, id, public_key_flags(family));
     s7cp_buf_vlq_u32(out, 1804);
     s7cp_key_id(session_key, id);
-    key_descriptor(out, id, (family == S7CP_KEY_FAMILY_S7_1200 ? 0x101u : 0x001u) | 0x10000u);
+    key_descriptor(out, id, symmetric_key_flags(family) | 0x10000u);
     s7cp_buf_vlq_u32(out, 1805);
     s7cp_buf_u8(out, 0x00);
     s7cp_buf_u8(out, S7COMMPLUS_DT_BLOB);
@@ -76,6 +84,59 @@ void s7cp_encode_security_key(s7cp_buf *out, int family, const uint8_t public_ke
     s7cp_buf_vlq_u32(out, (uint32_t)blob_size);
     s7cp_buf_append(out, blob, blob_size);
     s7cp_buf_u8(out, 0x00);
+}
+
+/* ServerSessionVersion elements 315-318 as an S7-1500 sends them (VLQ UDINTs 512, 512,
+ * 0x2041, 0x2041), from the S7-1500 session setup in bonk-dev/HarpoS7
+ * HarpoS7.PoC/Packets/SetMultiVarsRequest.cs (S71500Data), as s7commplus
+ * _PLCSIM_SERVER_SESSION_VERSION_REWRITES cites it. PLCSIM Advanced accepts a session with
+ * its own values but then refuses the password legitimation (verified by s7commplus
+ * against PLCSIM Advanced V8, #66). */
+static const struct {
+    uint32_t key;
+    uint8_t size;
+    uint8_t value[4];
+} PLCSIM_REWRITES[4] = {
+    {315, 2, {0x84, 0x00}},
+    {316, 2, {0x84, 0x00}},
+    {317, 4, {0x84, 0x81, 0x82, 0x40}},
+    {318, 4, {0x84, 0x81, 0x82, 0x40}},
+};
+
+void s7cp_append_plcsim_session_version(s7cp_buf *out, const uint8_t *raw, size_t size) {
+    size_t copied = 0;
+    if (raw != NULL && size >= 2 && raw[1] == S7COMMPLUS_DT_STRUCT) {
+        size_t at = 6; /* flags, datatype and the 4-byte struct id */
+        while (at < size) {
+            uint32_t key, value;
+            size_t consumed;
+            if (s7commplus_vlq_decode_u32(raw + at, size - at, &key, &consumed) != S7COMMPLUS_OK) break;
+            at += consumed;
+            if (key == 0 || at + 2 > size) break;
+            uint8_t flags = raw[at], datatype = raw[at + 1];
+            if (flags & 0x10) break;
+            size_t value_start = at + 2;
+            if (s7commplus_vlq_decode_u32(raw + value_start, size - value_start, &value, &consumed) != S7COMMPLUS_OK) {
+                break;
+            }
+            size_t end = value_start + consumed;
+            if (datatype == S7COMMPLUS_DT_WSTRING || datatype == S7COMMPLUS_DT_BLOB ||
+                datatype == S7COMMPLUS_DT_S7STRING) {
+                if (value > size - end) break;
+                end += value;
+            } else if (datatype != S7COMMPLUS_DT_UDINT) {
+                break;
+            }
+            for (size_t r = 0; r < sizeof PLCSIM_REWRITES / sizeof PLCSIM_REWRITES[0]; r++) {
+                if (PLCSIM_REWRITES[r].key != key) continue;
+                s7cp_buf_append(out, raw + copied, value_start - copied);
+                s7cp_buf_append(out, PLCSIM_REWRITES[r].value, PLCSIM_REWRITES[r].size);
+                copied = end;
+            }
+            at = end;
+        }
+    }
+    s7cp_buf_append(out, raw + copied, size - copied);
 }
 
 void s7cp_encode_keyed_session_setup(s7cp_buf *out, uint32_t session_id, const uint8_t *session_version,

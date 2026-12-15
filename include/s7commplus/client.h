@@ -46,7 +46,7 @@ typedef struct s7commplus_connect_options {
      * when the PLC names only its key family; NULL tries the family's bundled keys. */
     const char *session_key_fingerprint;
     long session_key_renewal_ms; /**< renew the SessionKey this often; 0: every 25 minutes, < 0: never */
-    const uint8_t *test_key2;    /**< 24 bytes; emulator tests only: a fixed key2 instead of a random one */
+    const uint8_t *test_key2;    /**< 24 bytes; emulator tests only: a fixed key2 (key1 on PLCSIM) instead of a random one */
     int auto_reconnect;          /**< retry reads once on a new session after a lost connection, see
                                       s7commplus_client_set_auto_reconnect */
 } s7commplus_connect_options;

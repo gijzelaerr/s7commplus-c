@@ -35,6 +35,7 @@ add_library(s7commplus
   src/pvalue.c
   src/pyobject.c
   src/session_key.c
+  src/plcsim.c
   src/status.c
   src/text.c
   src/tls_openssl.c

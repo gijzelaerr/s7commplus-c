@@ -5,7 +5,7 @@
 The first release.
 
 - C11 client for S7CommPlus V1, V1 with the SessionKey handshake and V3 HMAC integrity
-  (key families 00 and 01), and V2/V3 over TLS inside COTP
+  (key families 00 and 01, and 03 for S7-PLCSIM Advanced), and V2/V3 over TLS inside COTP
 - Password legitimation over TLS and SessionKey sessions (legacy and new exchange, UMAC users)
 - DB and memory-area reads and writes, multi-item requests with batch splitting,
   symbolic access, EXPLORE

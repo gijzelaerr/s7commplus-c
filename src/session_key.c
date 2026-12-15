@@ -65,6 +65,10 @@ const uint8_t *s7cp_public_key(const char *fingerprint) {
     return NULL;
 }
 
+size_t s7cp_public_key_size(int family) {
+    return family == S7CP_KEY_FAMILY_PLCSIM ? S7CP_PLCSIM_PUBLIC_KEY_SIZE : S7CP_PUBLIC_KEY_SIZE;
+}
+
 size_t s7cp_family_fingerprints(int family, const char **out, size_t capacity) {
     size_t count = 0;
     for (size_t i = 0; i < sizeof PUBLIC_KEYS / sizeof PUBLIC_KEYS[0]; i++) {

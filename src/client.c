@@ -133,7 +133,7 @@ struct s7commplus_client {
     int session_key_active;
     uint8_t session_key[S7CP_SESSION_KEY_SIZE];
     int key_family;
-    uint8_t public_key[S7CP_PUBLIC_KEY_SIZE];
+    uint8_t public_key[S7CP_PUBLIC_KEY_MAX_SIZE];
     char key_fingerprint[20];
     int64_t session_key_since_ms;
     int64_t session_key_renewal_ms; /* 0: never */
@@ -610,6 +610,7 @@ static s7commplus_status request(s7commplus_client *client, uint16_t function, c
     if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
     if (payload->failed) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
     if (client->session_key_active && !client->renewing && client->session_key_renewal_ms > 0 &&
+        client->key_family != S7CP_KEY_FAMILY_PLCSIM &&
         s7cp_now_ms() - client->session_key_since_ms >= client->session_key_renewal_ms) {
         S7CP_TRY(renew_session_key(client));
     }
@@ -725,25 +726,51 @@ static int names_s7_1500(const char *device) {
     return 0;
 }
 
+/* A random P-256 scalar in 1..order-1 (redrawn while out of range; P(out) < 2^-32). */
+static int random_p256_scalar(uint8_t scalar[32]) {
+    for (int attempt = 0; attempt < MAX_BLOB_DRAWS; attempt++) {
+        if (s7cp_p256_valid_scalar(scalar)) return 1;
+        if (s7cp_random(scalar, 32) != S7COMMPLUS_OK) return 0;
+    }
+    return s7cp_p256_valid_scalar(scalar);
+}
+
 /* The SecurityKey struct and session key for a challenge, with fresh random draws. */
 static s7commplus_status build_security_key(s7commplus_client *client, const uint8_t *challenge,
                                             size_t challenge_size, s7cp_buf *security_key,
                                             uint8_t session_key[S7CP_SESSION_KEY_SIZE]) {
-    uint8_t blob[S7CP_SECURITY_KEY_BLOB_SIZE];
-    s7cp_blob_draws draws;
+    uint8_t blob[S7CP_PLCSIM_BLOB_SIZE];
+    size_t blob_size;
     s7commplus_status status = S7COMMPLUS_ERR_PROTOCOL;
-    for (int attempt = 0; attempt < MAX_BLOB_DRAWS && status == S7COMMPLUS_ERR_PROTOCOL; attempt++) {
-        if (s7cp_random((uint8_t *)&draws, sizeof draws) != S7COMMPLUS_OK) {
+    if (client->key_family == S7CP_KEY_FAMILY_PLCSIM) {
+        /* The test key fixes key1 here: PLCSIM's session key derives from key1. */
+        s7cp_plcsim_draws draws;
+        blob_size = S7CP_PLCSIM_BLOB_SIZE;
+        if (s7cp_random((uint8_t *)&draws, sizeof draws) != S7COMMPLUS_OK ||
+            !random_p256_scalar(draws.scalar)) {
+            s7cp_wipe(&draws, sizeof draws);
             return fail(client, S7COMMPLUS_ERR_IO, "the operating system gave no random bytes");
         }
-        if (client->has_test_key2) memcpy(draws.key2, client->test_key2, sizeof draws.key2);
-        status = s7cp_build_security_key_blob(client->key_family, client->public_key, challenge, challenge_size, &draws,
-                                              blob, session_key);
+        if (client->has_test_key2) memcpy(draws.key1, client->test_key2, sizeof draws.key1);
+        status = s7cp_build_plcsim_blob(client->public_key, challenge, challenge_size, &draws, blob, session_key);
+        s7cp_wipe(&draws, sizeof draws);
+    } else {
+        s7cp_blob_draws draws;
+        blob_size = S7CP_SECURITY_KEY_BLOB_SIZE;
+        for (int attempt = 0; attempt < MAX_BLOB_DRAWS && status == S7COMMPLUS_ERR_PROTOCOL; attempt++) {
+            if (s7cp_random((uint8_t *)&draws, sizeof draws) != S7COMMPLUS_OK) {
+                s7cp_wipe(&draws, sizeof draws);
+                return fail(client, S7COMMPLUS_ERR_IO, "the operating system gave no random bytes");
+            }
+            if (client->has_test_key2) memcpy(draws.key2, client->test_key2, sizeof draws.key2);
+            status = s7cp_build_security_key_blob(client->key_family, client->public_key, challenge, challenge_size,
+                                                  &draws, blob, session_key);
+        }
+        s7cp_wipe(&draws, sizeof draws);
     }
-    s7cp_wipe(&draws, sizeof draws);
     if (status != S7COMMPLUS_OK) return fail(client, S7COMMPLUS_ERR_PROTOCOL, "cannot build the SessionKey blob");
     s7cp_buf_clear(security_key);
-    s7cp_encode_security_key(security_key, client->key_family, client->public_key, session_key, blob, sizeof blob);
+    s7cp_encode_security_key(security_key, client->key_family, client->public_key, session_key, blob, blob_size);
     s7cp_wipe(blob, sizeof blob);
     return security_key->failed ? fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory") : S7COMMPLUS_OK;
 }
@@ -780,13 +807,9 @@ static s7commplus_status choose_public_key(s7commplus_client *client, const char
     if (!s7cp_parse_key_fingerprint(fingerprint, &family, canonical)) {
         return fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed public key fingerprint \"%s\"", fingerprint);
     }
-    if (family == S7CP_KEY_FAMILY_PLCSIM) {
-        return fail(client, S7COMMPLUS_ERR_UNSUPPORTED,
-                    "SessionKey sessions with S7-PLCSIM (key family 03) are not supported yet");
-    }
     const uint8_t *public_key = s7cp_public_key(canonical);
     if (public_key == NULL) return fail(client, S7COMMPLUS_ERR_UNSUPPORTED, "no bundled public key for %s", canonical);
-    memcpy(client->public_key, public_key, S7CP_PUBLIC_KEY_SIZE);
+    memcpy(client->public_key, public_key, s7cp_public_key_size(family));
     memcpy(client->key_fingerprint, canonical, sizeof canonical);
     client->key_family = family;
     return S7COMMPLUS_OK;
@@ -796,8 +819,13 @@ static s7commplus_status legitimate_v1(s7commplus_client *client, const char *pa
     s7cp_buf payload, reply;
     s7cp_buf_init(&payload);
     s7cp_buf_init(&reply);
-    uint8_t blob[S7CP_LEGITIMATION_BLOB_SIZE];
+    uint8_t blob[S7CP_PLCSIM_LEGITIMATION_BLOB_SIZE];
+    size_t blob_size = client->key_family == S7CP_KEY_FAMILY_PLCSIM ? S7CP_PLCSIM_LEGITIMATION_BLOB_SIZE
+                                                                    : S7CP_LEGITIMATION_BLOB_SIZE;
     s7cp_legitimation_draws draws;
+    s7cp_plcsim_legitimation_draws plcsim_draws;
+    memset(&draws, 0, sizeof draws);
+    memset(&plcsim_draws, 0, sizeof plcsim_draws);
     s7cp_encode_keyed_challenge_read(&payload, client->key_family, client->session_id, client->sequence);
     s7commplus_status status = request(client, S7CP_FN_GET_VAR_SUBSTREAMED, &payload,
                                        s7cp_keyed_challenge_read_tail(client->key_family), &reply);
@@ -818,7 +846,18 @@ static s7commplus_status legitimate_v1(s7commplus_client *client, const char *pa
         goto done;
     }
     status = S7COMMPLUS_ERR_PROTOCOL;
-    for (int attempt = 0; attempt < MAX_BLOB_DRAWS && status == S7COMMPLUS_ERR_PROTOCOL; attempt++) {
+    if (client->key_family == S7CP_KEY_FAMILY_PLCSIM) {
+        if (s7cp_random((uint8_t *)&plcsim_draws, sizeof plcsim_draws) != S7COMMPLUS_OK ||
+            !random_p256_scalar(plcsim_draws.scalar)) {
+            status = fail(client, S7COMMPLUS_ERR_IO, "the operating system gave no random bytes");
+            goto done;
+        }
+        status = s7cp_build_plcsim_legitimation_blob(client->public_key, challenge, challenge_size, client->session_key,
+                                                     password, &plcsim_draws, blob);
+    }
+    for (int attempt = 0; client->key_family != S7CP_KEY_FAMILY_PLCSIM && attempt < MAX_BLOB_DRAWS &&
+                          status == S7COMMPLUS_ERR_PROTOCOL;
+         attempt++) {
         if (s7cp_random((uint8_t *)&draws, sizeof draws) != S7COMMPLUS_OK) {
             status = fail(client, S7COMMPLUS_ERR_IO, "the operating system gave no random bytes");
             goto done;
@@ -831,7 +870,7 @@ static s7commplus_status legitimate_v1(s7commplus_client *client, const char *pa
         goto done;
     }
     s7cp_buf_clear(&payload);
-    s7cp_encode_keyed_legitimation(&payload, client->session_id, blob, sizeof blob);
+    s7cp_encode_keyed_legitimation(&payload, client->session_id, blob, blob_size);
     status = request(client, S7CP_FN_SET_VAR_SUBSTREAMED, &payload, 4, &reply);
     if (status != S7COMMPLUS_OK) goto done;
     uint64_t value;
@@ -853,6 +892,7 @@ static s7commplus_status legitimate_v1(s7commplus_client *client, const char *pa
 done:
     s7cp_wipe(blob, sizeof blob);
     s7cp_wipe(&draws, sizeof draws);
+    s7cp_wipe(&plcsim_draws, sizeof plcsim_draws);
     if (payload.data != NULL) s7cp_wipe(payload.data, payload.size);
     s7cp_buf_free(&payload);
     s7cp_buf_free(&reply);
@@ -945,6 +985,11 @@ done:
 s7commplus_status s7commplus_client_renew_session_key(s7commplus_client *client) {
     if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
     if (!client->session_key_active) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "not a V1 SessionKey session");
+    if (client->key_family == S7CP_KEY_FAMILY_PLCSIM) {
+        /* PLCSIM Advanced resets the connection on a new key (s7commplus #83). */
+        return fail(client, S7COMMPLUS_ERR_UNSUPPORTED,
+                    "S7-PLCSIM (key family 03) does not accept a session key renewal");
+    }
     int64_t renewal = client->session_key_renewal_ms;
     s7commplus_status status = renew_session_key(client);
     if (status == S7COMMPLUS_OK) client->session_key_renewal_ms = renewal;
@@ -1083,8 +1128,20 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
         s7cp_buf_clear(&data);
         if (keyed) {
             s7cp_encode_request_header(&data, S7CP_FN_SET_MULTI_VARIABLES, sequence, client->session_id, 0x34);
-            s7cp_encode_keyed_session_setup(&data, client->session_id, client->session_version,
-                                            client->session_version_size, security_key.data, security_key.size);
+            if (client->key_family == S7CP_KEY_FAMILY_PLCSIM) {
+                /* PLCSIM refuses the later legitimation unless the echo carries the
+                 * S7-1500 values of elements 315-318. */
+                s7cp_buf echo;
+                s7cp_buf_init(&echo);
+                s7cp_append_plcsim_session_version(&echo, client->session_version, client->session_version_size);
+                s7cp_encode_keyed_session_setup(&data, client->session_id, echo.data, echo.size, security_key.data,
+                                                security_key.size);
+                if (echo.failed) data.failed = 1;
+                s7cp_buf_free(&echo);
+            } else {
+                s7cp_encode_keyed_session_setup(&data, client->session_id, client->session_version,
+                                                client->session_version_size, security_key.data, security_key.size);
+            }
             client->awaiting_key_setup = 1;
         } else {
             s7cp_encode_session_setup(&data, client->session_id, sequence, client->session_version,

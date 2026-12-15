@@ -156,6 +156,56 @@ static void check_line(const char *kind, field *f, size_t n) {
         CHECK(buf_equal(&out, &f[10]));
         s7cp_buf_free(&security_key);
         s7cp_buf_free(&out);
+    } else if ((strcmp(kind, "p256") == 0 || strcmp(kind, "p256_x") == 0) && n == 3) {
+        uint8_t out[64];
+        const uint8_t *point = strcmp(f[1].text, "-") == 0 ? NULL : f[1].bytes;
+        CHECK(s7cp_p256_valid_scalar(f[0].bytes));
+        CHECK(s7cp_p256_multiply(f[0].bytes, point, out) == S7COMMPLUS_OK);
+        CHECK(equal(out, &f[2], f[2].size));
+    } else if (strcmp(kind, "plcsim_blob") == 0 && n == 8) {
+        const uint8_t *public_key = s7cp_public_key(f[0].text);
+        CHECK(public_key != NULL);
+        if (public_key == NULL) return;
+        s7cp_plcsim_draws draws;
+        memcpy(draws.key1, f[2].bytes, 24);
+        memcpy(draws.key2, f[3].bytes, 24);
+        memcpy(draws.iv, f[4].bytes, 16);
+        memcpy(draws.scalar, f[5].bytes, 32);
+        uint8_t blob[S7CP_PLCSIM_BLOB_SIZE], key[24];
+        CHECK(s7cp_build_plcsim_blob(public_key, f[1].bytes, f[1].size, &draws, blob, key) == S7COMMPLUS_OK);
+        CHECK(equal(blob, &f[6], sizeof blob));
+        CHECK(equal(key, &f[7], sizeof key));
+    } else if (strcmp(kind, "plcsim_legitimation_blob") == 0 && n == 7) {
+        char password[256] = "";
+        const uint8_t *public_key = s7cp_public_key(f[0].text);
+        CHECK(public_key != NULL);
+        if (public_key == NULL) return;
+        if (strcmp(f[3].text, "-") != 0) {
+            size_t size = from_hex(f[3].text, (uint8_t *)password, sizeof password - 1);
+            password[size] = '\0';
+        }
+        s7cp_plcsim_legitimation_draws draws;
+        memcpy(draws.iv, f[4].bytes, 16);
+        memcpy(draws.scalar, f[5].bytes, 32);
+        uint8_t blob[S7CP_PLCSIM_LEGITIMATION_BLOB_SIZE];
+        CHECK(s7cp_build_plcsim_legitimation_blob(public_key, f[1].bytes, f[1].size, f[2].bytes, password, &draws,
+                                                  blob) == S7COMMPLUS_OK);
+        CHECK(equal(blob, &f[6], sizeof blob));
+    } else if (strcmp(kind, "plcsim_security_key") == 0 && n == 4) {
+        const uint8_t *public_key = s7cp_public_key(f[0].text);
+        if (public_key == NULL) return;
+        s7cp_buf out;
+        s7cp_buf_init(&out);
+        s7cp_encode_security_key(&out, S7CP_KEY_FAMILY_PLCSIM, public_key, f[2].bytes, f[1].bytes, f[1].size);
+        CHECK(buf_equal(&out, &f[3]));
+        s7cp_buf_free(&out);
+    } else if (strcmp(kind, "plcsim_version") == 0 && n == 2) {
+        s7cp_buf out;
+        s7cp_buf_init(&out);
+        int empty = strcmp(f[0].text, "-") == 0;
+        s7cp_append_plcsim_session_version(&out, empty ? NULL : f[0].bytes, empty ? 0 : f[0].size);
+        CHECK(strcmp(f[1].text, "-") == 0 ? out.size == 0 : buf_equal(&out, &f[1]));
+        s7cp_buf_free(&out);
     } else {
         fprintf(stderr, "unknown vector kind %s with %zu fields\n", kind, n);
         failures++;
@@ -300,13 +350,50 @@ static void check_legitimation_outcomes(void) {
     s7cp_buf_free(&wrong);
 }
 
+static void check_p256(void) {
+    uint8_t scalar[32] = {0}, out[64], point[64];
+    CHECK(!s7cp_p256_valid_scalar(scalar));
+    scalar[31] = 1;
+    CHECK(s7cp_p256_valid_scalar(scalar));
+    /* 1 * G is G; a point off the curve and coordinates of p or more are refused. */
+    CHECK(s7cp_p256_multiply(scalar, NULL, out) == S7COMMPLUS_OK);
+    CHECK(out[0] == 0x6b && out[31] == 0x96 && out[32] == 0x4f && out[63] == 0xf5);
+    memcpy(point, out, 64);
+    point[63] ^= 1;
+    CHECK(s7cp_p256_multiply(scalar, point, out) == S7COMMPLUS_ERR_ARGUMENT);
+    memset(point, 0xff, 64);
+    CHECK(s7cp_p256_multiply(scalar, point, out) == S7COMMPLUS_ERR_ARGUMENT);
+    memset(scalar, 0xff, 32);
+    CHECK(!s7cp_p256_valid_scalar(scalar));
+    /* The order itself is out of range; order - 1 is the last valid scalar. */
+    static const uint8_t order[32] = {0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff,
+                                      0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17,
+                                      0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51};
+    memcpy(scalar, order, 32);
+    CHECK(!s7cp_p256_valid_scalar(scalar));
+    scalar[31]--;
+    CHECK(s7cp_p256_valid_scalar(scalar));
+    /* A blob for a key off the curve, or with a short challenge, is refused. */
+    s7cp_plcsim_draws draws;
+    memset(&draws, 7, sizeof draws);
+    uint8_t blob[S7CP_PLCSIM_BLOB_SIZE], key[24], challenge[20] = {0};
+    CHECK(s7cp_build_plcsim_blob(point, challenge, sizeof challenge, &draws, blob, key) == S7COMMPLUS_ERR_ARGUMENT);
+    const uint8_t *public_key = s7cp_public_key("03:09013727CCBFBF3C");
+    CHECK(s7cp_build_plcsim_blob(public_key, challenge, 17, &draws, blob, key) == S7COMMPLUS_ERR_ARGUMENT);
+    CHECK(s7cp_build_plcsim_blob(public_key, challenge, sizeof challenge, &draws, blob, key) == S7COMMPLUS_OK);
+    memset(draws.scalar, 0, sizeof draws.scalar);
+    CHECK(s7cp_build_plcsim_blob(public_key, challenge, sizeof challenge, &draws, blob, key) == S7COMMPLUS_ERR_ARGUMENT);
+}
+
 static void check_keys(void) {
     const char *names[32];
     CHECK(s7cp_family_fingerprints(S7CP_KEY_FAMILY_S7_1200, names, 32) == 3);
     CHECK(s7cp_family_fingerprints(S7CP_KEY_FAMILY_S7_1500, names, 32) == 13);
     CHECK(s7cp_public_key("01:bd426b091f08731a") != NULL);
     CHECK(s7cp_public_key("01:0000000000000000") == NULL);
-    CHECK(s7cp_public_key("03:09013727CCBFBF3C") == NULL);
+    CHECK(s7cp_family_fingerprints(S7CP_KEY_FAMILY_PLCSIM, names, 32) == 9);
+    CHECK(s7cp_public_key("03:09013727CCBFBF3C") != NULL);
+    CHECK(s7cp_public_key_size(S7CP_KEY_FAMILY_PLCSIM) == 64 && s7cp_public_key_size(S7CP_KEY_FAMILY_S7_1200) == 40);
     int family;
     char canonical[20];
     CHECK(!s7cp_parse_key_fingerprint("01", &family, canonical));
@@ -325,7 +412,8 @@ int main(int argc, char **argv) {
     check_reply_ids();
     check_legitimation_outcomes();
     check_keys();
-    if (cases < 70) {
+    check_p256();
+    if (cases < 100) {
         fprintf(stderr, "only %d vectors\n", cases);
         failures++;
     }
