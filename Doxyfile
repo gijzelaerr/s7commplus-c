@@ -1,0 +1,20 @@
+# doxygen (1.9 or later) from the repository root; writes build-docs/html.
+PROJECT_NAME           = s7commplus-c
+PROJECT_BRIEF          = "An unofficial S7CommPlus client for S7-1200 and S7-1500 PLCs, in C and C++"
+OUTPUT_DIRECTORY       = build-docs
+INPUT                  = README.md docs include/s7commplus
+FILE_PATTERNS          = *.h *.hpp *.md
+USE_MDFILE_AS_MAINPAGE = README.md
+EXCLUDE_SYMBOLS        = S7COMMPLUS_*_H S7COMMPLUS_*_HPP detail
+EXTRACT_ALL            = YES
+OPTIMIZE_OUTPUT_FOR_C  = YES
+JAVADOC_AUTOBRIEF      = YES
+MARKDOWN_SUPPORT       = YES
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+GENERATE_TREEVIEW      = YES
+SOURCE_BROWSER         = NO
+WARN_IF_UNDOCUMENTED   = NO
+WARN_AS_ERROR          = FAIL_ON_WARNINGS
+QUIET                  = YES
+HAVE_DOT               = NO

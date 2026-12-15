@@ -1,4 +1,6 @@
-/* Typed values (PValues): a flags byte, a datatype byte and the value.
+/**
+ * @file
+ * Typed values (PValues): a flags byte, a datatype byte and the value.
  *
  * s7commplus_pvalue_decode follows lean-s7commplus (LeanS7CommPlus/PValue.lean): a scalar
  * with flags 0x00 or 0x80, the fixed-width types big-endian, the integer types marked VLQ
@@ -47,7 +49,7 @@ typedef enum s7commplus_datatype {
     S7COMMPLUS_DT_S7STRING = 0x19
 } s7commplus_datatype;
 
-/* A decoded scalar. `bits` holds integers, fixed-width values and IEEE bit patterns: signed
+/** A decoded scalar. `bits` holds integers, fixed-width values and IEEE bit patterns: signed
  * values as their two's-complement pattern widened to 64 bits. `data` and `size` hold the
  * bytes of a BLOB or WSTRING; `data` points into the decoded input. */
 typedef struct s7commplus_pvalue {
@@ -57,26 +59,26 @@ typedef struct s7commplus_pvalue {
     const uint8_t *data;
     size_t size;
     uint32_t blob_root;
-    uint64_t blob_header; /* type-safe BLOBs (blob_root >= 2) only */
-    uint32_t blob_flags;  /* type-safe BLOBs only */
+    uint64_t blob_header; /**< type-safe BLOBs (blob_root >= 2) only */
+    uint32_t blob_flags;  /**< type-safe BLOBs only */
 } s7commplus_pvalue;
 
-/* Decode one scalar PValue from data[0..size). */
+/** Decode one scalar PValue from data[0..size). */
 s7commplus_status s7commplus_pvalue_decode(const uint8_t *data, size_t size, s7commplus_pvalue *value,
                                            size_t *consumed);
 
-/* The value's bytes as the Python reference's decode_pvalue_to_bytes gives them: fixed-width
+/** The value's bytes as the Python reference's decode_pvalue_to_bytes gives them: fixed-width
  * values in their width, VLQ integers widened to 4 or 8 big-endian bytes, the bytes of a BLOB
  * or WSTRING. Writes at most `capacity` bytes to `out` (which may be NULL when capacity is 0)
  * and returns the full length. */
 size_t s7commplus_pvalue_raw(const s7commplus_pvalue *value, uint8_t *out, size_t capacity);
 
-/* Encode a scalar of a fixed-width or VLQ datatype from its `bits` (as s7commplus_pvalue
+/** Encode a scalar of a fixed-width or VLQ datatype from its `bits` (as s7commplus_pvalue
  * holds them), with flags 0x00. Writes at most `capacity` bytes and returns the full length,
  * or 0 for a datatype without a numeric encoding. */
 size_t s7commplus_pvalue_encode_number(uint8_t datatype, uint64_t bits, uint8_t *out, size_t capacity);
 
-/* The width in bytes of a datatype's big-endian value (1, 2, 4 or 8), or 0 for a datatype
+/** The width in bytes of a datatype's big-endian value (1, 2, 4 or 8), or 0 for a datatype
  * with no fixed width (NULL, BLOB, WSTRING, STRUCT, ...). VLQ integers count their widened
  * width. */
 size_t s7commplus_datatype_width(uint8_t datatype);

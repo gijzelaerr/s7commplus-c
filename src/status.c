@@ -1,4 +1,7 @@
 #include "s7commplus/status.h"
+#include "s7commplus/version.h"
+
+const char *s7commplus_version(void) { return S7COMMPLUS_VERSION_STRING; }
 
 const char *s7commplus_status_string(s7commplus_status status) {
     switch (status) {

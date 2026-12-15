@@ -1,0 +1,45 @@
+# Protocol support
+
+The reference for behaviour is the Python
+[s7commplus](https://github.com/gijzelaerr/s7commplus-python) client. This page compares
+this library with it.
+
+## Sessions
+
+| | Status |
+|---|---|
+| V1 (no integrity) | supported |
+| V1 with the SessionKey handshake, V3 HMAC integrity, fragment HMAC chains | supported for key families 00 and 01 (real S7-1200/1500) |
+| SessionKey with S7-PLCSIM Advanced (key family 03) | not supported |
+| SessionKey renewal | supported, every 25 minutes or on demand |
+| V2/V3 over TLS 1.3 inside COTP | supported (OpenSSL) |
+| Certificate verification and fingerprint pinning, client certificates | supported |
+| Password legitimation, legacy and new exchange, UMAC users | supported over TLS and SessionKey |
+
+## Operations
+
+| Operation | Status |
+|---|---|
+| DB and memory-area reads and writes by byte offset, single and multi-item, batch splitting | supported |
+| Symbolic reads and writes by LID path | supported |
+| EXPLORE | supported |
+| Program objects, data blocks, browse (tag names, access sequences, datatypes, offsets) | supported |
+| Data subscriptions, credit handling, diagnostics | supported |
+| Alarm subscriptions, alarm notifications with texts, active alarms | supported |
+| Typed tag reads and writes by name (`read_tag`, `read_value`) | not yet |
+| CPU state, RUN/STOP, PLC clock, identification, device info | not yet |
+| Reconnect, resubscribe, automatic reconnect | not yet |
+| Block properties, `explore_xml`, TIA comments | not yet |
+| Subscription callbacks | not yet (poll with `receive_notification`) |
+| Block upload and download | not implemented (not in the Python client either) |
+
+## Testing
+
+- The decoders pass the [lean-s7commplus](https://github.com/gijzelaerr/lean-s7commplus)
+  conformance corpus for every kind listed in `CORPUS_KINDS`.
+- The client runs against the Python emulator on Linux, macOS and Windows: V1, TLS,
+  password-protected PLCs of both exchanges, SessionKey sessions of both key families,
+  browsing (also with type information captured from an S7-1500) and subscriptions.
+- Alarms are tested against captured and reference-built frames, because the emulator
+  refuses alarm subscriptions.
+- **Not yet tested against a real PLC.** Use an isolated, non-safety-critical controller.

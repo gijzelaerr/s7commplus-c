@@ -1,4 +1,7 @@
-/* Every public header of s7commplus-c. */
+/**
+ * @file
+ * Every public header of s7commplus-c.
+ */
 #ifndef S7COMMPLUS_H
 #define S7COMMPLUS_H
 
@@ -8,6 +11,7 @@
 #include "s7commplus/pvalue.h"
 #include "s7commplus/status.h"
 #include "s7commplus/typeinfo.h"
+#include "s7commplus/version.h"
 #include "s7commplus/vlq.h"
 
 #endif

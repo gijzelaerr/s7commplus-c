@@ -1,4 +1,5 @@
-// C++17 wrapper over the C client: RAII ownership and exceptions instead of status codes.
+/// @file
+/// C++17 wrapper over the C client: RAII ownership and exceptions instead of status codes.
 #pragma once
 
 #include <array>
@@ -16,8 +17,8 @@
 
 namespace s7commplus {
 
-// A failed client call: the status, the client's message and, for a PLC refusal, its
-// return value.
+/// A failed client call: the status, the client's message and, for a PLC refusal, its
+/// return value.
 class Error : public std::runtime_error {
 public:
     Error(s7commplus_status status, const std::string& message, std::uint64_t return_value = 0)
@@ -34,23 +35,23 @@ struct ConnectOptions {
     std::string host;
     std::uint16_t port = 102;
     int timeout_ms = 5000;
-    int request_timeout_ms = 0;  // 0: timeout_ms
-    std::string remote_tsap;     // empty: "SIMATIC-ROOT-HMI"
+    int request_timeout_ms = 0;  ///< 0: timeout_ms
+    std::string remote_tsap;     ///< empty: "SIMATIC-ROOT-HMI"
     bool use_tls = false;
     std::string tls_ca_file;
     std::string tls_cert_file;
     std::string tls_key_file;
-    std::string tls_cert_fingerprint;  // hex SHA-256 of the PLC certificate
-    std::optional<std::string> password;  // legitimate with it after connecting (TLS or V1 SessionKey)
-    std::string username;                 // with password: a UMAC user (new exchange only)
-    // V1 SessionKey: the public key "FF:HHHHHHHHHHHHHHHH" of a PLC that names only its key
-    // family; empty tries the family's bundled keys.
+    std::string tls_cert_fingerprint;  ///< hex SHA-256 of the PLC certificate
+    std::optional<std::string> password;  ///< legitimate with it after connecting (TLS or V1 SessionKey)
+    std::string username;                 ///< with password: a UMAC user (new exchange only)
+    /// V1 SessionKey: the public key "FF:HHHHHHHHHHHHHHHH" of a PLC that names only its key
+    /// family; empty tries the family's bundled keys.
     std::string session_key_fingerprint;
-    long session_key_renewal_ms = 0;  // 0: every 25 minutes, < 0: never
+    long session_key_renewal_ms = 0;  ///< 0: every 25 minutes, < 0: never
 };
 
-// One region of a multi-item read or write: for a read, size `data` to the bytes to read;
-// `error` is the PLC's error for the item, 0 when it succeeded.
+/// One region of a multi-item read or write: for a read, size `data` to the bytes to read;
+/// `error` is the PLC's error for the item, 0 when it succeeded.
 struct DbItem {
     std::uint16_t db = 0;
     std::uint32_t start = 0;
@@ -58,7 +59,7 @@ struct DbItem {
     std::uint64_t error = 0;
 };
 
-// An object of the PLC program; `block_number` is 0 for an object that is not a block.
+/// An object of the PLC program; `block_number` is 0 for an object that is not a block.
 struct ProgramObject {
     std::uint32_t rid = 0;
     std::uint32_t class_id = 0;
@@ -67,7 +68,7 @@ struct ProgramObject {
     bool is_datablock = false;
 };
 
-// A readable tag, as browse() lists it.
+/// A readable tag, as browse() lists it.
 struct Variable {
     std::string name;
     std::string access_sequence;
@@ -87,15 +88,15 @@ struct SymbolAddress {
     std::uint32_t symbol_crc = 0;
 };
 
-// One item of a data subscription: a browse access sequence's area and LIDs.
+/// One item of a data subscription: a browse access sequence's area and LIDs.
 struct SubscriptionItem {
     std::uint32_t access_area = 0;
     std::vector<std::uint32_t> lids;
-    std::optional<std::uint32_t> access_sub_area;  // default: DB value actual, or controller area
+    std::optional<std::uint32_t> access_sub_area;  ///< default: DB value actual, or controller area
     std::uint32_t symbol_crc = 0;
-    std::uint32_t reference_id = 0;  // 0: the item's 1-based position
+    std::uint32_t reference_id = 0;  ///< 0: the item's 1-based position
 
-    // From an access sequence such as "8A0E0007.A.2".
+    /// From an access sequence such as "8A0E0007.A.2".
     static SubscriptionItem from_access_sequence(const std::string& text, std::uint32_t reference_id = 0) {
         SubscriptionItem item;
         std::uint32_t lids[64];
@@ -110,7 +111,7 @@ struct SubscriptionItem {
 
 struct SubscriptionOptions {
     std::uint32_t cycle_ms = 100;
-    int credit_limit = 10;  // -1: unlimited
+    int credit_limit = 10;  ///< -1: unlimited
     unsigned credit_step = 5;
     std::size_t queue_size = 100;
 };
@@ -140,12 +141,12 @@ public:
         c.session_key_renewal_ms = options.session_key_renewal_ms;
         check(s7commplus_client_connect(get(), &c));
     }
-    // Password legitimation (TLS or a V1 SessionKey session); throws Error with S7COMMPLUS_ERR_AUTH when the PLC
-    // refuses the password.
+    /// Password legitimation (TLS or a V1 SessionKey session); throws Error with S7COMMPLUS_ERR_AUTH when the PLC
+    /// refuses the password.
     void authenticate(const std::string& password, const std::string& username = {}) {
         check(s7commplus_client_authenticate(get(), password.c_str(), username.c_str()));
     }
-    // The effective protection level (S7COMMPLUS_ACCESS_*), or -1 when unknown.
+    /// The effective protection level (S7COMMPLUS_ACCESS_*), or -1 when unknown.
     long protection_level() const noexcept { return s7commplus_client_protection_level(client_.get()); }
     void disconnect() noexcept { s7commplus_client_disconnect(get()); }
 
@@ -154,7 +155,7 @@ public:
     std::uint32_t session_id() const noexcept { return s7commplus_client_session_id(client_.get()); }
     bool tls_active() const noexcept { return s7commplus_client_tls_active(client_.get()) != 0; }
     std::string device_string() const { return s7commplus_client_device_string(client_.get()); }
-    // The public key of the V1 SessionKey in use, empty without one.
+    /// The public key of the V1 SessionKey in use, empty without one.
     std::string session_key_fingerprint() const {
         const char* fingerprint = s7commplus_client_session_key_fingerprint(client_.get());
         return fingerprint != nullptr ? fingerprint : "";
@@ -184,7 +185,7 @@ public:
         check(s7commplus_db_write(get(), db, start, data.data(), data.size()));
     }
 
-    // Read or write every item; returns false when the PLC refused any (see each `error`).
+    /// Read or write every item; returns false when the PLC refused any (see each `error`).
     bool db_read_multi(std::vector<DbItem>& items) { return multi(items, false); }
     bool db_write_multi(std::vector<DbItem>& items) { return multi(items, true); }
 
@@ -206,7 +207,7 @@ public:
         s7commplus_free(value);
         return out;
     }
-    // Write an encoded PValue, e.g. from encode_number().
+    /// Write an encoded PValue, e.g. from encode_number().
     void write_symbolic(const SymbolAddress& address, const std::vector<std::uint8_t>& pvalue) {
         s7commplus_symbol_address c = native(address);
         check(s7commplus_write_symbolic(get(), &c, pvalue.data(), pvalue.size()));
@@ -241,7 +242,7 @@ public:
         return out;
     }
 
-    // Data subscriptions (experimental, as in the reference).
+    /// Data subscriptions (experimental, as in the reference).
     std::uint32_t create_subscription(const std::vector<SubscriptionItem>& items, const SubscriptionOptions& options = {}) {
         std::vector<s7commplus_subscription_item> c(items.size());
         for (std::size_t i = 0; i < items.size(); i++) {
@@ -261,8 +262,8 @@ public:
     void delete_subscription(std::uint32_t subscription_id) {
         check(s7commplus_client_delete_subscription(get(), subscription_id));
     }
-    // The next notification of `subscription_id` (0: any); throws Error with
-    // S7COMMPLUS_ERR_TIMEOUT when none came in time (negative: the connect timeout).
+    /// The next notification of `subscription_id` (0: any); throws Error with
+    /// S7COMMPLUS_ERR_TIMEOUT when none came in time (negative: the connect timeout).
     Notification receive_notification(std::uint32_t subscription_id = 0, int timeout_ms = -1) {
         s7commplus_notification* n = nullptr;
         check(s7commplus_client_receive_notification(get(), subscription_id, timeout_ms, &n));
@@ -276,7 +277,7 @@ public:
         return d;
     }
 
-    // Alarms. Empty language or domain lists mean every language or domain.
+    /// Alarms. Empty language or domain lists mean every language or domain.
     std::uint32_t create_alarm_subscription(const std::vector<std::uint32_t>& language_ids = {},
                                             const std::vector<std::uint16_t>& domains = {}, int credit_limit = 10) {
         std::uint32_t id = 0;

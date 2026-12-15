@@ -1,4 +1,5 @@
-// Every public header of the C++17 wrapper.
+/// @file
+/// Every public header of the C++17 wrapper.
 #pragma once
 
 #include "s7commplus/client.hpp"

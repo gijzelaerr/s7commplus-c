@@ -1,4 +1,5 @@
-// C++17 wrapper over the legitimation decoders and responses.
+/// @file
+/// C++17 wrapper over the legitimation decoders and responses.
 #pragma once
 
 #include <cstddef>
@@ -25,8 +26,8 @@ inline LegitimationMode session_version_legitimation_mode(const std::uint8_t* ra
     return static_cast<LegitimationMode>(s7commplus_session_version_legitimation_mode(raw, size));
 }
 
-// The challenge of a GetVarSubStreamed reply payload; throws DecodeError (S7COMMPLUS_ERR_PLC
-// when the return value is not 0).
+/// The challenge of a GetVarSubStreamed reply payload; throws DecodeError (S7COMMPLUS_ERR_PLC
+/// when the return value is not 0).
 inline std::vector<std::uint8_t> decode_legitimation_challenge(const std::uint8_t* payload, std::size_t size) {
     const std::uint8_t* challenge = nullptr;
     std::size_t challenge_size = 0;

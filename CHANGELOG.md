@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+The first release.
+
+- C11 client for S7CommPlus V1, V1 with the SessionKey handshake and V3 HMAC integrity
+  (key families 00 and 01), and V2/V3 over TLS inside COTP
+- Password legitimation over TLS and SessionKey sessions (legacy and new exchange, UMAC users)
+- DB and memory-area reads and writes, multi-item requests with batch splitting,
+  symbolic access, EXPLORE
+- Browsing of program objects, data blocks and tags from the PLC's type information
+- Data subscriptions and alarms
+- Header-only C++17 wrapper
+- `s7commplus-cli` command-line client
+- CMake package (`find_package(s7commplus)`), pkg-config file and Doxygen API reference
