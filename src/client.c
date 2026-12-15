@@ -143,6 +143,7 @@ struct s7commplus_client {
     int pre_legitimized;
     int probe_family;       /* the family a PLC named without a key id, else -1 */
     int awaiting_key_setup; /* the session setup with a SecurityKey is under way */
+    int key_setup_sent;     /* this connect sent a SecurityKey (kept when the connection is lost) */
     s7cp_buf last_raw_reply; /* the last reply payload before its IntegrityId was removed */
     /* Reconnecting: the options of the last successful connect (strings owned). */
     int has_saved_options;
@@ -1143,6 +1144,7 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
                                                 client->session_version_size, security_key.data, security_key.size);
             }
             client->awaiting_key_setup = 1;
+            client->key_setup_sent = 1;
         } else {
             s7cp_encode_session_setup(&data, client->session_id, sequence, client->session_version,
                                       client->session_version_size, client->protocol_version);
@@ -1384,6 +1386,7 @@ static s7commplus_status connect_once(s7commplus_client *client, const s7commplu
     client->error[0] = '\0';
     client->last_return_value = 0;
     client->probe_family = -1;
+    client->key_setup_sent = 0;
     client->timeout_ms = options->timeout_ms > 0 ? options->timeout_ms : 5000;
     client->request_timeout_ms = options->request_timeout_ms > 0 ? options->request_timeout_ms : client->timeout_ms;
     client->session_key_renewal_ms = options->session_key_renewal_ms == 0   ? DEFAULT_SESSION_KEY_RENEWAL_MS
@@ -1426,18 +1429,23 @@ static s7commplus_status connect_with(s7commplus_client *client, const s7commplu
     /* The PLC named only its key family: try the family's bundled keys, one session each,
      * until it accepts one. */
     const char *candidates[32];
-    size_t count = s7cp_family_fingerprints(client->probe_family, candidates, 32);
+    int family = client->probe_family;
+    size_t count = s7cp_family_fingerprints(family, candidates, 32);
     if (count > 32) count = 32;
     for (size_t index = 0; index < count; index++) {
         s7commplus_connect_options attempt = *options;
         attempt.session_key_fingerprint = candidates[index];
         status = connect_once(client, &attempt);
         if (status == S7COMMPLUS_OK) return status;
-        if (status != S7COMMPLUS_ERR_PLC || !client->awaiting_key_setup) return status;
+        /* A wrong key is refused with a return value, or with a reset of the connection (a CPU
+         * 1512SP F-1 PN FW V1.8.4 does that): either way, the next key gets a new session. */
+        int refused = status == S7COMMPLUS_ERR_PLC || status == S7COMMPLUS_ERR_IO || status == S7COMMPLUS_ERR_CLOSED;
+        /* awaiting_key_setup is cleared when the connection is lost; key_setup_sent is not. */
+        if (!client->key_setup_sent || !refused) return status;
     }
     if (count > 0) {
         return fail(client, S7COMMPLUS_ERR_PLC, "the PLC refused every bundled public key of its key family %02X",
-                    (unsigned)client->probe_family);
+                    (unsigned)family);
     }
     return status;
 }
@@ -1708,12 +1716,20 @@ static void db_address(s7cp_address *address, uint16_t db, uint32_t start, size_
     address->symbol_crc = 0;
 }
 
+/* The ObjectQualifier layout of data requests: the V2 one on a V1 SessionKey session (s7commplus
+ * object_qualifier_version and _write_delete_qualifier_version). A CPU 1512SP F-1 PN FW V1.8.4 resets
+ * the connection on a GetMultiVariables with the V1 layout and accepts the V2 one, as a CPU 1512SP F-1
+ * PN FW V2.6 and a CPU 1214C FW V4.2 did for writes and deletes (s7commplus #136). */
+static uint8_t data_qualifier_version(const s7commplus_client *client) {
+    return client->session_key_active && client->protocol_version == S7CP_V1 ? S7CP_V2 : client->protocol_version;
+}
+
 static s7commplus_status read_addresses(s7commplus_client *client, const s7cp_address *addresses, size_t count,
                                         s7cp_read_result *results) {
     s7cp_buf payload, reply;
     s7cp_buf_init(&payload);
     s7cp_buf_init(&reply);
-    s7cp_encode_read_request(&payload, addresses, count, client->protocol_version);
+    s7cp_encode_read_request(&payload, addresses, count, data_qualifier_version(client));
     s7commplus_status status = request(client, S7CP_FN_GET_MULTI_VARIABLES, &payload, 4, &reply);
     if (status == S7COMMPLUS_OK) {
         uint64_t return_value = 0;
@@ -1805,7 +1821,7 @@ static s7commplus_status write_addresses(s7commplus_client *client, const s7cp_a
     s7cp_buf payload, reply;
     s7cp_buf_init(&payload);
     s7cp_buf_init(&reply);
-    s7cp_encode_write_request(&payload, addresses, values, sizes, count, client->protocol_version);
+    s7cp_encode_write_request(&payload, addresses, values, sizes, count, data_qualifier_version(client));
     s7commplus_status status = request(client, S7CP_FN_SET_MULTI_VARIABLES, &payload, 4, &reply);
     if (status == S7COMMPLUS_OK) {
         uint64_t return_value = 0;
@@ -2560,7 +2576,7 @@ static s7commplus_status delete_object(s7commplus_client *client, uint32_t id) {
     s7cp_buf_init(&answer);
     s7cp_buf_u32(&payload, id);
     s7cp_buf_u8(&payload, 0x00);
-    s7cp_encode_object_qualifier(&payload, client->protocol_version);
+    s7cp_encode_object_qualifier(&payload, data_qualifier_version(client));
     s7cp_buf_u32(&payload, 0);
     s7commplus_status status = request(client, S7CP_FN_DELETE_OBJECT, &payload, 4, &answer);
     s7cp_buf_free(&payload);

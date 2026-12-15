@@ -9,7 +9,7 @@ this library with it.
 | | Status |
 |---|---|
 | V1 (no integrity) | supported |
-| V1 with the SessionKey handshake, V3 HMAC integrity, fragment HMAC chains | supported for key families 00 and 01 (real S7-1200/1500) |
+| V1 with the SessionKey handshake, V3 HMAC integrity, fragment HMAC chains | supported for key families 00 and 01 (real S7-1200/1500); data requests use the V2 ObjectQualifier, as the Python client does |
 | SessionKey with S7-PLCSIM Advanced (key family 03, P-256) | supported; checked byte for byte against the Python client and run against its emulator, not yet against PLCSIM itself |
 | SessionKey renewal | supported, every 25 minutes or on demand (not on PLCSIM, which resets the connection) |
 | V2/V3 over TLS 1.3 inside COTP | supported (OpenSSL) |
