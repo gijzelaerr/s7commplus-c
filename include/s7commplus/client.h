@@ -490,10 +490,13 @@ s7commplus_status s7commplus_read_tag(s7commplus_client *client, const char *nam
 /** Write one tag's raw bytes. */
 s7commplus_status s7commplus_write_tag(s7commplus_client *client, const char *name, const uint8_t *data, size_t size);
 /** Read one tag as a typed value (see s7commplus/values.h); release it with
- * s7commplus_value_clear. Structs and arrays: read their leaves (s7commplus_tag_is_member). */
+ * s7commplus_value_clear. A DTL, which the tag list holds as its eight members (YEAR to
+ * NANOSECOND), reads as a DATE_TIME from one batch of those members. Other structs and arrays:
+ * read their leaves (s7commplus_tag_is_member). */
 s7commplus_status s7commplus_read_value(s7commplus_client *client, const char *name, s7commplus_value *value);
 /** Write a typed value to one tag: S7COMMPLUS_ERR_ARGUMENT or _RANGE, with nothing sent, for
- * a value that does not fit the tag. */
+ * a value that does not fit the tag. A DTL takes a DATE_TIME from 1970-01-01 to
+ * 2262-04-11 23:47:16.854775807, written to its members (WEEKDAY computed) in one batch. */
 s7commplus_status s7commplus_write_value(s7commplus_client *client, const char *name, const s7commplus_value *value);
 
 #ifdef __cplusplus

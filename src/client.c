@@ -3431,9 +3431,8 @@ s7commplus_status s7commplus_tag_catalog(s7commplus_client *client, const s7comm
     return S7COMMPLUS_OK;
 }
 
-s7commplus_status s7commplus_resolve_tag(s7commplus_client *client, const char *name, const s7commplus_variable **tag) {
-    if (name == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no tag name");
-    if (client->catalog_count == 0) S7CP_TRY(s7commplus_refresh_tag_catalog(client));
+/* The catalog's tag `name`, or NULL. */
+static const s7commplus_variable *find_tag(const s7commplus_client *client, const char *name) {
     s7commplus_variable key;
     memset(&key, 0, sizeof key);
     key.name = (char *)(uintptr_t)name;
@@ -3441,8 +3440,15 @@ s7commplus_status s7commplus_resolve_tag(s7commplus_client *client, const char *
     const s7commplus_variable **found =
         bsearch(&key_pointer, client->catalog_index, client->catalog_count, sizeof *client->catalog_index,
                 compare_tag_names);
+    return found != NULL ? *found : NULL;
+}
+
+s7commplus_status s7commplus_resolve_tag(s7commplus_client *client, const char *name, const s7commplus_variable **tag) {
+    if (name == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no tag name");
+    if (client->catalog_count == 0) S7CP_TRY(s7commplus_refresh_tag_catalog(client));
+    const s7commplus_variable *found = find_tag(client, name);
     if (found == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "unknown tag %s", name);
-    *tag = *found;
+    *tag = found;
     return S7COMMPLUS_OK;
 }
 
@@ -3594,8 +3600,154 @@ s7commplus_status s7commplus_write_tag(s7commplus_client *client, const char *na
     return status;
 }
 
+/* A DTL: the catalog lists its members, not the DTL itself (s7commplus values._DTL_MEMBERS). */
+enum { DTL_YEAR, DTL_MONTH, DTL_DAY, DTL_WEEKDAY, DTL_HOUR, DTL_MINUTE, DTL_SECOND, DTL_NANOSECOND, DTL_MEMBERS };
+static const char *const DTL_MEMBER_NAMES[DTL_MEMBERS] = {"YEAR", "MONTH",  "DAY",    "WEEKDAY",
+                                                          "HOUR", "MINUTE", "SECOND", "NANOSECOND"};
+
+typedef struct dtl_tags {
+    char *names[DTL_MEMBERS];
+    const s7commplus_variable *tags[DTL_MEMBERS];
+} dtl_tags;
+
+static void dtl_tags_free(dtl_tags *dtl) {
+    for (size_t i = 0; i < DTL_MEMBERS; i++) free(dtl->names[i]);
+}
+
+/* Whether `name` is a DTL whose eight members are all in the catalog. */
+static s7commplus_status find_dtl(s7commplus_client *client, const char *name, dtl_tags *dtl, int *found) {
+    memset(dtl, 0, sizeof *dtl);
+    *found = 0;
+    if (name == NULL || client->catalog_count == 0 || find_tag(client, name) != NULL) return S7COMMPLUS_OK;
+    for (size_t i = 0; i < DTL_MEMBERS; i++) {
+        size_t size = strlen(name) + strlen(DTL_MEMBER_NAMES[i]) + 2;
+        dtl->names[i] = malloc(size);
+        if (dtl->names[i] == NULL) {
+            dtl_tags_free(dtl);
+            return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+        }
+        snprintf(dtl->names[i], size, "%s.%s", name, DTL_MEMBER_NAMES[i]);
+        dtl->tags[i] = find_tag(client, dtl->names[i]);
+        if (dtl->tags[i] == NULL) {
+            dtl_tags_free(dtl);
+            return S7COMMPLUS_OK;
+        }
+    }
+    *found = 1;
+    return S7COMMPLUS_OK;
+}
+
+static int is_leap_year(int64_t year) { return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0; }
+
+/* Whether a DTL's fields form a real date and time (the weekday is not checked). */
+static int valid_dtl(int64_t year, uint64_t month, uint64_t day, uint64_t hour, uint64_t minute, uint64_t second,
+                     uint64_t nanosecond) {
+    static const uint8_t days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) return 0;
+    if (day > (uint64_t)(days[month - 1] + (month == 2 && is_leap_year(year)))) return 0;
+    return hour < 24 && minute < 60 && second < 60 && nanosecond < 1000000000u;
+}
+
+/* A DTL's WEEKDAY: 1 is Sunday (Sakamoto's method). */
+static unsigned dtl_weekday(int32_t year, unsigned month, unsigned day) {
+    static const int offsets[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    if (month < 3) year--;
+    return (unsigned)((year + year / 4 - year / 100 + year / 400 + offsets[month - 1] + (int)day) % 7) + 1;
+}
+
+/* Read a DTL by its members, in one batch, as a DATE_TIME with all nine fraction digits. */
+static s7commplus_status read_dtl(s7commplus_client *client, const char *name, dtl_tags *dtl, s7commplus_value *value) {
+    s7commplus_tag_result results[DTL_MEMBERS];
+    S7CP_TRY(s7commplus_read_tags(client, (const char *const *)dtl->names, DTL_MEMBERS, results));
+    uint64_t fields[DTL_MEMBERS];
+    s7commplus_status status = S7COMMPLUS_OK;
+    for (size_t i = 0; i < DTL_MEMBERS && status == S7COMMPLUS_OK; i++) {
+        s7commplus_value member;
+        status = s7commplus_value_decode(dtl->tags[i]->softdatatype, results[i].data, results[i].size, &member);
+        if (status != S7COMMPLUS_OK) {
+            status = fail(client, status, "out of memory");
+        } else if (member.kind == S7COMMPLUS_VALUE_UINT) {
+            fields[i] = member.as.unsigned_integer;
+        } else if (member.kind == S7COMMPLUS_VALUE_INT && member.as.integer >= 0) {
+            fields[i] = (uint64_t)member.as.integer;
+        } else {
+            status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "%s is not a DTL member (softdatatype %u)", dtl->names[i],
+                          (unsigned)dtl->tags[i]->softdatatype);
+        }
+        s7commplus_value_clear(&member);
+    }
+    s7commplus_tag_results_clear(results, DTL_MEMBERS);
+    if (status != S7COMMPLUS_OK) return status;
+    if (!valid_dtl((int64_t)fields[DTL_YEAR], fields[DTL_MONTH], fields[DTL_DAY], fields[DTL_HOUR], fields[DTL_MINUTE],
+                   fields[DTL_SECOND], fields[DTL_NANOSECOND])) {
+        return fail(client, S7COMMPLUS_ERR_PROTOCOL, "%s does not hold a valid date and time", name);
+    }
+    memset(value, 0, sizeof *value);
+    value->kind = S7COMMPLUS_VALUE_DATE_TIME;
+    value->as.datetime.year = (int32_t)fields[DTL_YEAR];
+    value->as.datetime.month = (uint8_t)fields[DTL_MONTH];
+    value->as.datetime.day = (uint8_t)fields[DTL_DAY];
+    value->as.datetime.hour = (uint8_t)fields[DTL_HOUR];
+    value->as.datetime.minute = (uint8_t)fields[DTL_MINUTE];
+    value->as.datetime.second = (uint8_t)fields[DTL_SECOND];
+    value->as.datetime.nanosecond = (uint32_t)fields[DTL_NANOSECOND];
+    return S7COMMPLUS_OK;
+}
+
+/* Write a DATE_TIME to a DTL's members, WEEKDAY computed, in one batch. The range is the
+ * Python client's: 1970-01-01 to 2262-04-11 23:47:16.854775807 (LDT's limit). */
+static s7commplus_status write_dtl(s7commplus_client *client, const char *name, dtl_tags *dtl,
+                                   const s7commplus_value *value) {
+    const s7commplus_datetime *d = &value->as.datetime;
+    if (value->kind != S7COMMPLUS_VALUE_DATE_TIME) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "the value for the DTL %s is not a date and time", name);
+    }
+    if (!valid_dtl(d->year, d->month, d->day, d->hour, d->minute, d->second, d->nanosecond)) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "the value for %s is not a valid date and time", name);
+    }
+    /* Compared as one number, YYYYMMDDhhmmss, then the nanoseconds. */
+    uint64_t stamp = (((((uint64_t)d->year * 100 + d->month) * 100 + d->day) * 100 + d->hour) * 100 + d->minute) * 100 +
+                     d->second;
+    if (d->year < 1970 || stamp > 22620411234716ull || (stamp == 22620411234716ull && d->nanosecond > 854775807u)) {
+        return fail(client, S7COMMPLUS_ERR_RANGE, "a DTL holds 1970-01-01 to 2262-04-11 23:47:16.854775807");
+    }
+    uint64_t fields[DTL_MEMBERS] = {(uint64_t)d->year, d->month,  d->day,    dtl_weekday(d->year, d->month, d->day),
+                                    d->hour,           d->minute, d->second, d->nanosecond};
+    uint8_t *data[DTL_MEMBERS] = {0};
+    size_t sizes[DTL_MEMBERS];
+    uint64_t errors[DTL_MEMBERS];
+    s7commplus_status status = S7COMMPLUS_OK;
+    for (size_t i = 0; i < DTL_MEMBERS && status == S7COMMPLUS_OK; i++) {
+        s7commplus_value member;
+        memset(&member, 0, sizeof member);
+        member.kind = S7COMMPLUS_VALUE_UINT;
+        member.as.unsigned_integer = fields[i];
+        status = s7commplus_value_encode(dtl->tags[i]->softdatatype, &member, 0, &data[i], &sizes[i]);
+        if (status != S7COMMPLUS_OK) {
+            status = fail(client, status == S7COMMPLUS_ERR_NO_MEMORY ? status : S7COMMPLUS_ERR_ARGUMENT,
+                          "%s does not take its DTL field (softdatatype %u)", dtl->names[i],
+                          (unsigned)dtl->tags[i]->softdatatype);
+        }
+    }
+    if (status == S7COMMPLUS_OK) {
+        status = s7commplus_write_tags(client, (const char *const *)dtl->names, (const uint8_t *const *)data, sizes,
+                                       DTL_MEMBERS, errors);
+    }
+    for (size_t i = 0; i < DTL_MEMBERS; i++) free(data[i]);
+    return status;
+}
+
 s7commplus_status s7commplus_read_value(s7commplus_client *client, const char *name, s7commplus_value *value) {
     RETRY_READ(client, s7commplus_read_value(client, name, value));
+    if (client->catalog_count == 0) S7CP_TRY(s7commplus_refresh_tag_catalog(client));
+    dtl_tags dtl;
+    int is_dtl;
+    S7CP_TRY(find_dtl(client, name, &dtl, &is_dtl));
+    if (is_dtl) {
+        s7commplus_status dtl_status = read_dtl(client, name, &dtl, value);
+        dtl_tags_free(&dtl);
+        return dtl_status;
+    }
     const s7commplus_variable *tag;
     S7CP_TRY(s7commplus_resolve_tag(client, name, &tag));
     uint32_t softdatatype = tag->softdatatype;
@@ -3609,6 +3761,15 @@ s7commplus_status s7commplus_read_value(s7commplus_client *client, const char *n
 }
 
 s7commplus_status s7commplus_write_value(s7commplus_client *client, const char *name, const s7commplus_value *value) {
+    if (client->catalog_count == 0) S7CP_TRY(s7commplus_refresh_tag_catalog(client));
+    dtl_tags dtl;
+    int is_dtl;
+    S7CP_TRY(find_dtl(client, name, &dtl, &is_dtl));
+    if (is_dtl) {
+        s7commplus_status dtl_status = write_dtl(client, name, &dtl, value);
+        dtl_tags_free(&dtl);
+        return dtl_status;
+    }
     const s7commplus_variable *tag;
     S7CP_TRY(s7commplus_resolve_tag(client, name, &tag));
     uint8_t *data;

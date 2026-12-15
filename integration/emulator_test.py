@@ -413,6 +413,10 @@ def case_tags() -> None:
             "speed": ("LReal", 0), "flag": ("Bool", 8, 5), "name": ("String", 10), "wide": ("WString", 266),
             "small": ("USInt", 778), "word": ("Word", 780), "big": ("ULInt", 782), "count": ("Int", 790),
             "total": ("DInt", 792), "ratio": ("Real", 796), "neg": ("SInt", 800), "letter": ("Char", 801),
+            # A DTL, as the tag list gives one: its eight members.
+            "when.YEAR": ("UInt", 804), "when.MONTH": ("USInt", 806), "when.DAY": ("USInt", 807),
+            "when.WEEKDAY": ("USInt", 808), "when.HOUR": ("USInt", 809), "when.MINUTE": ("USInt", 810),
+            "when.SECOND": ("USInt", 811), "when.NANOSECOND": ("UDInt", 812),
         },
         size=820,
     )
@@ -443,6 +447,13 @@ def case_tags() -> None:
             assert session.send("read-tag DB7.nothing")[0].startswith("error")
             assert session.send("write-tag DB7.count ff38") == ["ok"]
             assert session.send("read-value DB7.count") == ["-200"]
+            # A DTL by name, all nine fraction digits; the Python client reads microseconds.
+            assert session.send("write-value DB7.when 2026-11-06T12:34:56.123456789") == ["ok"]
+            assert session.send("read-value DB7.when") == ["2026-11-06T12:34:56.123456789"]
+            assert session.send("read-value DB7.when.WEEKDAY") == ["6"]  # a Friday, 1 = Sunday
+            for text in ("1969-12-31T23:59:59", "2026-02-30T00:00:00"):
+                reply = session.send(f"write-value DB7.when {text}")
+                assert reply and reply[0].startswith("error"), (text, reply)
         finally:
             session.close()
         with Client() as client:
@@ -454,6 +465,13 @@ def case_tags() -> None:
                 assert raws[name] == expected, (name, raws[name], expected)
             assert client.read_value("DB7.count") == -200
             assert client.read_value("DB7.name") == "h\u00e9llo"
+            assert client.read_value("DB7.when") == datetime.datetime(2026, 11, 6, 12, 34, 56, 123456)
+            client.write_value("DB7.when", datetime.datetime(2000, 2, 29, 1, 2, 3, 4))
+        session = Session(port)
+        try:
+            assert session.send("read-value DB7.when") == ["2000-02-29T01:02:03.000004000"]
+        finally:
+            session.close()
     finally:
         server.stop()
 

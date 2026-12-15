@@ -7,6 +7,9 @@
   resets the connection on the V1 layout
 - When a PLC names no key and resets the connection on a wrong one, the client now goes on to
   the next bundled key of the family instead of giving up
+- `s7commplus_read_value` and `s7commplus_write_value` (and the CLI's `read-value` and
+  `write-value`) take the name of a DTL, which the tag list holds as its eight members, as a
+  DATE_TIME with all nine fraction digits
 
 ## 0.1.0 (2026-12-15)
 
