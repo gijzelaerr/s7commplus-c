@@ -758,10 +758,14 @@ static int run(s7commplus_client *client, int argc, char **argv) {
     }
     if (strcmp(command, "write-value") == 0 && argc == 3) {
         const s7commplus_variable *tag;
+        uint32_t softdatatype = S7COMMPLUS_SDT_LDT; /* a DTL, listed as its members: a date and time */
+        char member[512];
+        snprintf(member, sizeof member, "%s.YEAR", argv[1]);
         status = s7commplus_resolve_tag(client, argv[1], &tag);
-        if (status != S7COMMPLUS_OK) return failure(client, status);
+        if (status == S7COMMPLUS_OK) softdatatype = tag->softdatatype;
+        else if (s7commplus_resolve_tag(client, member, &tag) != S7COMMPLUS_OK) return failure(client, status);
         s7commplus_value value;
-        if (!parse_value(tag->softdatatype, argv[2], &value)) return usage();
+        if (!parse_value(softdatatype, argv[2], &value)) return usage();
         status = s7commplus_write_value(client, argv[1], &value);
         if (status != S7COMMPLUS_OK) return failure(client, status);
         puts("ok");
