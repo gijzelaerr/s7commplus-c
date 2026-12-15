@@ -302,6 +302,17 @@ public:
         return out;
     }
 
+    /// The XML of the first zlib stream in an EXPLORE reply, if any (experimental).
+    std::optional<std::string> explore_xml(std::uint32_t explore_id = 0, const std::vector<std::uint32_t>& attributes = {}) {
+        char* xml = nullptr;
+        check(s7commplus_explore_xml(get(), explore_id, attributes.empty() ? nullptr : attributes.data(),
+                                     attributes.size(), &xml));
+        if (xml == nullptr) return std::nullopt;
+        std::string out(xml);
+        s7commplus_free(xml);
+        return out;
+    }
+
     std::vector<ProgramObject> program_objects() { return objects(false); }
     std::vector<ProgramObject> list_datablocks() { return objects(true); }
 

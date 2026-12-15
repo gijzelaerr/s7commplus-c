@@ -1,4 +1,5 @@
 #include "s7commplus/client.h"
+#include "s7commplus/blob.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -1964,6 +1965,19 @@ s7commplus_status s7commplus_explore(s7commplus_client *client, uint32_t explore
     }
     *reply = answer.data;
     *reply_size = answer.size;
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_explore_xml(s7commplus_client *client, uint32_t explore_id, const uint32_t *attributes,
+                                         size_t attribute_count, char **xml) {
+    if (xml == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no place for the XML");
+    *xml = NULL;
+    uint8_t *reply = NULL;
+    size_t reply_size = 0;
+    S7CP_TRY(s7commplus_explore(client, explore_id, attributes, attribute_count, &reply, &reply_size));
+    s7commplus_status status = s7commplus_find_and_decompress(reply, reply_size, xml, NULL);
+    free(reply);
+    if (status != S7COMMPLUS_OK) return fail(client, status, "cannot decompress the EXPLORE reply");
     return S7COMMPLUS_OK;
 }
 

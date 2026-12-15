@@ -25,6 +25,7 @@ so it stays out of the process list.
 | `--user NAME` | UMAC user for the password |
 | `--max-items N`, `--max-bytes N` | batch limits for multi-item requests |
 | `--session-key-fingerprint FF:HHHHHHHHHHHHHHHH` | public key for a SessionKey PLC that names only its key family |
+| `--zlib-dicts DIR` | load the preset dictionaries for `explore-xml` from this directory |
 
 ## Commands
 
@@ -41,6 +42,7 @@ so it stays out of the process list.
 | `read-tag NAME`, `write-tag NAME HEX` | a browsed tag's raw bytes |
 | `read-value NAME`, `write-value NAME VALUE` | a tag's typed value (`true`, `-5`, `1.5`, text, `2024-02-29`, `2024-02-29T13:45:30.123`) |
 | `explore ID [ATTR,...]` | hex of the reply |
+| `explore-xml ID [ATTR,...]` | the decompressed XML of the reply, or `none` |
 | `objects`, `datablocks` | one line per block: RID, class, number, name |
 | `browse` | one line per tag: name, access sequence, datatype, offsets, CRC, string length, dimensions |
 | `subscribe [--cycle MS] [--credit N] ACCESS[=REF]...` | the subscription id |
