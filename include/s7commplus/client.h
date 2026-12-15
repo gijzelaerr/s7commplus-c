@@ -262,6 +262,69 @@ s7commplus_status s7commplus_client_receive_alarm_notification(s7commplus_client
 s7commplus_status s7commplus_client_read_alarms(s7commplus_client *client, const uint32_t *language_ids,
                                                 size_t language_count, s7commplus_alarms **alarms);
 
+/* --- The CPU: operating state, clock and identification --- */
+
+/** The CPU's operating state, as s7commplus_get_cpu_state() reads it. */
+typedef enum s7commplus_cpu_state {
+    S7COMMPLUS_CPU_UNKNOWN = 0, /**< startup, hold, or a PLC that does not report it */
+    S7COMMPLUS_CPU_RUN = 1,
+    S7COMMPLUS_CPU_STOP = 2
+} s7commplus_cpu_state;
+
+/** Values of an operating-state request (CPUexecUnit.OperatingStateREQ). */
+#define S7COMMPLUS_OPERATING_STATE_STOP 1
+#define S7COMMPLUS_OPERATING_STATE_RESET_RETENTIVE 2 /**< untested; s7commplus_set_operating_state refuses it */
+#define S7COMMPLUS_OPERATING_STATE_RUN 3
+#define S7COMMPLUS_OPERATING_STATE_RUN_REDUNDANT 4   /**< untested; s7commplus_set_operating_state refuses it */
+
+/** Read the CPU's operating state from an EXPLORE of its execution unit (experimental, as in
+ * the reference). */
+s7commplus_status s7commplus_get_cpu_state(s7commplus_client *client, s7commplus_cpu_state *state);
+
+/** Send an operating-state request and report the PLC's return value without judging it.
+ * Nothing confirms that the state changed: read it back with s7commplus_get_cpu_state().
+ * This stops or starts the PLC program: use it only where that is safe. */
+s7commplus_status s7commplus_request_operating_state(s7commplus_client *client, int32_t state,
+                                                     uint64_t *return_value);
+
+/** Put the CPU in STOP or RUN (S7COMMPLUS_OPERATING_STATE_STOP or _RUN) and wait up to
+ * `timeout_ms` (< 0: do not wait) until it reports that state. S7COMMPLUS_ERR_PLC when the PLC
+ * refuses, S7COMMPLUS_ERR_TIMEOUT when it does not get there (the session stays open), S7COMMPLUS_ERR_UNSUPPORTED for the
+ * untested states (nothing is sent). A PLC that reported no state before the request is not
+ * waited for. Confirmed by the reference on five S7-1200/1500 CPUs; this stops or starts the
+ * PLC program: use it only where that is safe. */
+s7commplus_status s7commplus_set_operating_state(s7commplus_client *client, int32_t state, int timeout_ms);
+
+/** Read the PLC's clock: nanoseconds since 1970-01-01 UTC. */
+s7commplus_status s7commplus_get_plc_time(s7commplus_client *client, uint64_t *nanoseconds);
+/** Set the PLC's clock, as TIA Portal's "Set time" does: nanoseconds since 1970-01-01 UTC. */
+s7commplus_status s7commplus_set_plc_time(s7commplus_client *client, uint64_t nanoseconds);
+
+/** What a CPU reports about itself: its PROFINET I&M0 to I&M3 records and its module name.
+ * A `has_` flag is 0 when the PLC refused that read (a protected PLC may refuse I&M1 to I&M3
+ * and the module name before a login). Texts have their padding removed. */
+typedef struct s7commplus_identification {
+    int has_im0;
+    char order_number[21];         /**< e.g. "6ES7 211-1AE40-0XB0" */
+    char serial_number[17];
+    uint16_t hardware_revision;
+    char firmware[16];             /**< with its prefix, e.g. "V4.5.2" */
+    int has_im1;
+    char plant_designation[33];
+    char location[23];
+    int has_im2;
+    char installation_date[17];    /**< as TIA wrote it, e.g. "2026-11-26 11:28" */
+    int has_im3;
+    char additional_information[55];
+    char *module_name;             /**< UTF-8, the CPU's name in the TIA project; NULL when refused */
+} s7commplus_identification;
+
+/** Read the CPU's identification with one request per record, as TIA's "Online &
+ * diagnostics" does. Release with s7commplus_identification_clear. */
+s7commplus_status s7commplus_read_identification(s7commplus_client *client, s7commplus_identification *identification);
+/** Free what s7commplus_read_identification allocated. */
+void s7commplus_identification_clear(s7commplus_identification *identification);
+
 #ifdef __cplusplus
 }
 #endif

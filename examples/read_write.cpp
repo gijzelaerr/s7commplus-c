@@ -1,4 +1,5 @@
-// Connect, write a few bytes to DB2, read them back, and read two regions at once.
+// Connect, write a few bytes to DB2, read them back, read two regions at once, and read
+// what the CPU reports about itself.
 //
 //   s7commplus-example-cpp HOST [PORT] [--tls]
 //
@@ -41,6 +42,9 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::printf("DB1.0: %02x %02x\n", items[0].data[0], items[0].data[1]);
+        const s7commplus::Identification id = client.read_identification();
+        std::printf("CPU %s, firmware %s, %s\n", id.order_number.value_or("?").c_str(), id.firmware.value_or("?").c_str(),
+                    client.cpu_state() == S7COMMPLUS_CPU_RUN ? "RUN" : "not in RUN");
         client.disconnect();
     } catch (const s7commplus::Error& error) {
         std::cerr << "error: " << error.what() << '\n';

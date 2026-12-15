@@ -27,7 +27,8 @@ this library with it.
 | Data subscriptions, credit handling, diagnostics | supported |
 | Alarm subscriptions, alarm notifications with texts, active alarms | supported |
 | Typed tag reads and writes by name (`read_tag`, `read_value`) | not yet |
-| CPU state, RUN/STOP, PLC clock, identification, device info | not yet |
+| CPU state, RUN/STOP, PLC clock, identification (I&M0-3, module name) | supported |
+| Device info | not yet |
 | Reconnect, resubscribe, automatic reconnect | not yet |
 | Block properties, `explore_xml`, TIA comments | not yet |
 | Subscription callbacks | not yet (poll with `receive_notification`) |

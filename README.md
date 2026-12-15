@@ -8,6 +8,7 @@ with a header-only C++17 wrapper. The core has no dependencies; TLS uses OpenSSL
 - S7CommPlus V1, V1 with the SessionKey handshake, V2 over TLS and V3 integrity
 - DB and memory-area reads and writes, symbolic access, browsing of tags and blocks
 - Password legitimation, data subscriptions and alarms
+- CPU state, RUN/STOP, the PLC clock and identification
 - Codecs checked against the [lean-s7commplus](https://github.com/gijzelaerr/lean-s7commplus)
   conformance corpus; client tested against the
   [s7commplus](https://github.com/gijzelaerr/s7commplus-python) emulator on Linux, macOS and Windows

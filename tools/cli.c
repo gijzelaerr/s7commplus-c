@@ -12,6 +12,13 @@
  *   info                                   protocol version, session id, TLS, device,
  *                                          protection level, session key ("-" without)
  *   renew                                  renew the V1 SessionKey now; prints "renewed"
+ *   cpu-state                              RUN, STOP or UNKNOWN
+ *   set-state STOP|RUN [TIMEOUT_MS]        change the operating state and wait (default
+ *                                          20000 ms, < 0: do not wait); prints "ok"
+ *   time                                   the PLC clock, nanoseconds since 1970 UTC
+ *   set-time NANOSECONDS                   set the PLC clock; prints "ok"
+ *   identification                         one line per field, tab-separated: name, value
+ *                                          ("-" when the PLC refused the read)
  *   authenticate [USER]                    legitimate with each line of standard input
  *                                          as a password, in order; one line per
  *                                          attempt: "ok LEVEL" or "refused"
@@ -201,6 +208,56 @@ static int run(s7commplus_client *client, int argc, char **argv) {
         status = s7commplus_client_renew_session_key(client);
         if (status != S7COMMPLUS_OK) return failure(client, status);
         puts("renewed");
+        return 0;
+    }
+    if (strcmp(command, "cpu-state") == 0 && argc == 1) {
+        s7commplus_cpu_state state;
+        status = s7commplus_get_cpu_state(client, &state);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        puts(state == S7COMMPLUS_CPU_RUN ? "RUN" : state == S7COMMPLUS_CPU_STOP ? "STOP" : "UNKNOWN");
+        return 0;
+    }
+    if (strcmp(command, "set-state") == 0 && (argc == 2 || argc == 3)) {
+        int32_t state = strcmp(argv[1], "STOP") == 0  ? S7COMMPLUS_OPERATING_STATE_STOP
+                        : strcmp(argv[1], "RUN") == 0 ? S7COMMPLUS_OPERATING_STATE_RUN
+                                                      : 0;
+        long timeout = argc == 3 ? strtol(argv[2], NULL, 10) : 20000;
+        if (state == 0 || timeout > 0x7fffffffL) return usage();
+        status = s7commplus_set_operating_state(client, state, timeout < 0 ? -1 : (int)timeout);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        puts("ok");
+        return 0;
+    }
+    if (strcmp(command, "time") == 0 && argc == 1) {
+        uint64_t nanoseconds;
+        status = s7commplus_get_plc_time(client, &nanoseconds);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        printf("%llu\n", (unsigned long long)nanoseconds);
+        return 0;
+    }
+    if (strcmp(command, "set-time") == 0 && argc == 2) {
+        char *end;
+        unsigned long long nanoseconds = strtoull(argv[1], &end, 10);
+        if (*argv[1] == '\0' || *end != '\0') return usage();
+        status = s7commplus_set_plc_time(client, (uint64_t)nanoseconds);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        puts("ok");
+        return 0;
+    }
+    if (strcmp(command, "identification") == 0 && argc == 1) {
+        s7commplus_identification id;
+        status = s7commplus_read_identification(client, &id);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        printf("order-number\t%s\nserial-number\t%s\n", id.has_im0 ? id.order_number : "-",
+               id.has_im0 ? id.serial_number : "-");
+        if (id.has_im0) printf("hardware-revision\t%u\n", (unsigned)id.hardware_revision);
+        else puts("hardware-revision\t-");
+        printf("firmware\t%s\nplant-designation\t%s\nlocation\t%s\ninstallation-date\t%s\n"
+               "additional-information\t%s\nmodule-name\t%s\n",
+               id.has_im0 ? id.firmware : "-", id.has_im1 ? id.plant_designation : "-", id.has_im1 ? id.location : "-",
+               id.has_im2 ? id.installation_date : "-", id.has_im3 ? id.additional_information : "-",
+               id.module_name != NULL ? id.module_name : "-");
+        s7commplus_identification_clear(&id);
         return 0;
     }
     if ((strcmp(command, "objects") == 0 || strcmp(command, "datablocks") == 0) && argc == 1) {

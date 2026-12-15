@@ -7,6 +7,7 @@
 
 #include "buffer.h"
 #include "crypto.h"
+#include "device.h"
 #include "keyed.h"
 #include "s7commplus/legitimation.h"
 #include "codec.h"
@@ -2280,5 +2281,183 @@ s7commplus_status s7commplus_client_read_alarms(s7commplus_client *client, const
     for (size_t index = 0; index < tree_count; index++) s7cp_tree_free(&trees[index]);
     free(trees);
     s7cp_buf_free(&answer);
+    return status;
+}
+
+/* --- The CPU: operating state, clock and identification --- */
+
+s7commplus_status s7commplus_get_cpu_state(s7commplus_client *client, s7commplus_cpu_state *state) {
+    uint8_t *reply;
+    size_t reply_size;
+    S7CP_TRY(s7commplus_explore(client, S7CP_ID_CPU_EXEC_UNIT_RID, NULL, 0, &reply, &reply_size));
+    *state = s7cp_parse_cpu_state(reply, reply_size);
+    s7commplus_free(reply);
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_request_operating_state(s7commplus_client *client, int32_t state,
+                                                     uint64_t *return_value) {
+    s7cp_buf payload, reply;
+    s7cp_buf_init(&payload);
+    s7cp_buf_init(&reply);
+    s7cp_encode_operating_state_request(&payload, state);
+    s7commplus_status status = request(client, S7CP_FN_SET_VARIABLE, &payload, 4, &reply);
+    if (status == S7COMMPLUS_OK) {
+        size_t consumed;
+        if (s7commplus_vlq_decode_u64(reply.data, reply.size, return_value, &consumed) != S7COMMPLUS_OK) {
+            status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed operating-state reply");
+        } else {
+            client->last_return_value = *return_value;
+            /* A generic ERROR frame is a refusal whatever its payload decodes to. */
+            if (client->last_reply_function == S7CP_FN_ERROR && *return_value == 0) *return_value = UINT64_MAX;
+        }
+    }
+    s7cp_buf_free(&payload);
+    s7cp_buf_free(&reply);
+    return status;
+}
+
+#define OPERATING_STATE_POLL_MS 250
+
+s7commplus_status s7commplus_set_operating_state(s7commplus_client *client, int32_t state, int timeout_ms) {
+    s7commplus_cpu_state target;
+    if (state == S7COMMPLUS_OPERATING_STATE_STOP) target = S7COMMPLUS_CPU_STOP;
+    else if (state == S7COMMPLUS_OPERATING_STATE_RUN) target = S7COMMPLUS_CPU_RUN;
+    else if (state == S7COMMPLUS_OPERATING_STATE_RESET_RETENTIVE || state == S7COMMPLUS_OPERATING_STATE_RUN_REDUNDANT)
+        return fail(client, S7COMMPLUS_ERR_UNSUPPORTED, "operating state %d is untested; nothing was sent", (int)state);
+    else return fail(client, S7COMMPLUS_ERR_ARGUMENT, "unknown operating state %d", (int)state);
+    /* A CPU in startup reports UNKNOWN for a moment, so UNKNOWN ends the wait only for a PLC
+     * that did not report its state before the request either. */
+    int reports_state = 0;
+    if (timeout_ms >= 0) {
+        s7commplus_cpu_state before;
+        S7CP_TRY(s7commplus_get_cpu_state(client, &before));
+        reports_state = before != S7COMMPLUS_CPU_UNKNOWN;
+    }
+    uint64_t return_value;
+    S7CP_TRY(s7commplus_request_operating_state(client, state, &return_value));
+    if (return_value != 0) {
+        return fail(client, S7COMMPLUS_ERR_PLC, "the PLC refused operating state %d (return value 0x%016llx)", (int)state,
+                    (unsigned long long)return_value);
+    }
+    if (timeout_ms < 0) return S7COMMPLUS_OK;
+    int64_t deadline = s7cp_now_ms() + timeout_ms;
+    for (;;) {
+        s7commplus_cpu_state reached;
+        S7CP_TRY(s7commplus_get_cpu_state(client, &reached));
+        if (reached == target || (reached == S7COMMPLUS_CPU_UNKNOWN && !reports_state)) return S7COMMPLUS_OK;
+        if (s7cp_now_ms() >= deadline) {
+            return fail(client, S7COMMPLUS_ERR_TIMEOUT, "the CPU does not report the requested state %d ms after the request",
+                        timeout_ms);
+        }
+        s7cp_sleep_ms(OPERATING_STATE_POLL_MS);
+    }
+}
+
+/* GetVarSubStreamed of one variable; S7COMMPLUS_ERR_PLC when the PLC refuses it. `reply` keeps
+ * the bytes `value` points into. */
+static s7commplus_status read_variable(s7commplus_client *client, uint32_t object_id, uint32_t address,
+                                       const char *what, s7cp_buf *reply, s7commplus_pvalue *value) {
+    s7cp_buf payload;
+    s7cp_buf_init(&payload);
+    s7cp_encode_get_var_substreamed(&payload, object_id, address);
+    s7commplus_status status = request(client, S7CP_FN_GET_VAR_SUBSTREAMED, &payload, 4, reply);
+    s7cp_buf_free(&payload);
+    if (status != S7COMMPLUS_OK) return status;
+    uint64_t return_value = 0;
+    status = s7cp_parse_variable_reply(reply->data, reply->size, &return_value, value);
+    if (status == S7COMMPLUS_OK && client->last_reply_function == S7CP_FN_ERROR) status = S7COMMPLUS_ERR_PLC;
+    if (status == S7COMMPLUS_ERR_PLC) {
+        client->last_return_value = return_value;
+        return fail(client, S7COMMPLUS_ERR_PLC, "the PLC refused the read of the %s (return value 0x%016llx)", what,
+                    (unsigned long long)return_value);
+    }
+    if (status != S7COMMPLUS_OK) return fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed reply to the read of the %s", what);
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_get_plc_time(s7commplus_client *client, uint64_t *nanoseconds) {
+    s7cp_buf reply;
+    s7cp_buf_init(&reply);
+    s7commplus_pvalue value;
+    s7commplus_status status =
+        read_variable(client, S7CP_ID_CPU_COMMON_RID, S7CP_ID_CPU_COMMON_TIME, "PLC time", &reply, &value);
+    if (status == S7COMMPLUS_OK) {
+        if (value.datatype != S7COMMPLUS_DT_TIMESTAMP) {
+            status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "the PLC time is datatype 0x%02x, not a Timestamp", value.datatype);
+        } else {
+            *nanoseconds = value.bits;
+        }
+    }
+    s7cp_buf_free(&reply);
+    return status;
+}
+
+s7commplus_status s7commplus_set_plc_time(s7commplus_client *client, uint64_t nanoseconds) {
+    s7cp_buf payload, reply;
+    s7cp_buf_init(&payload);
+    s7cp_buf_init(&reply);
+    s7cp_encode_clock_write(&payload, nanoseconds);
+    s7commplus_status status = request(client, S7CP_FN_SET_VARIABLE, &payload, 4, &reply);
+    if (status == S7COMMPLUS_OK) {
+        uint64_t return_value;
+        size_t consumed;
+        if (s7commplus_vlq_decode_u64(reply.data, reply.size, &return_value, &consumed) != S7COMMPLUS_OK) {
+            status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed reply to the write of the PLC time");
+        } else if (return_value != 0 || client->last_reply_function == S7CP_FN_ERROR) {
+            client->last_return_value = return_value;
+            status = fail(client, S7COMMPLUS_ERR_PLC, "the PLC refused the write of the PLC time (return value 0x%016llx)",
+                          (unsigned long long)return_value);
+        }
+    }
+    s7cp_buf_free(&payload);
+    s7cp_buf_free(&reply);
+    return status;
+}
+
+void s7commplus_identification_clear(s7commplus_identification *identification) {
+    if (identification == NULL) return;
+    free(identification->module_name);
+    memset(identification, 0, sizeof *identification);
+}
+
+s7commplus_status s7commplus_read_identification(s7commplus_client *client, s7commplus_identification *identification) {
+    static const uint32_t records[] = {S7CP_ID_IM0_DATA, S7CP_ID_IM1_DATA, S7CP_ID_IM2_DATA, S7CP_ID_IM3_DATA};
+    memset(identification, 0, sizeof *identification);
+    s7cp_buf reply;
+    s7cp_buf_init(&reply);
+    s7commplus_status status = S7COMMPLUS_OK;
+    for (size_t index = 0; index <= 4 && status == S7COMMPLUS_OK; index++) {
+        int module = index == 4;
+        s7commplus_pvalue value;
+        status = module ? read_variable(client, S7CP_ID_CPU_COMMON_RID, S7CP_ID_OBJECT_VARIABLE_TYPE_NAME, "module name",
+                                        &reply, &value)
+                        : read_variable(client, S7CP_ID_IM_DATA_RID, records[index], "I&M record", &reply, &value);
+        if (status == S7COMMPLUS_ERR_PLC) {
+            /* A protected PLC refuses some of these before a login: leave them unset. */
+            status = S7COMMPLUS_OK;
+            continue;
+        }
+        if (status != S7COMMPLUS_OK) break;
+        if (module) {
+            if (value.datatype != S7COMMPLUS_DT_WSTRING) {
+                status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "the module name is datatype 0x%02x", value.datatype);
+                break;
+            }
+            identification->module_name = malloc(value.size + 1);
+            if (identification->module_name == NULL) {
+                status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+                break;
+            }
+            if (value.size > 0) memcpy(identification->module_name, value.data, value.size);
+            identification->module_name[value.size] = '\0';
+        } else if (value.datatype != S7COMMPLUS_DT_BLOB ||
+                   s7cp_parse_im_record(records[index], value.data, value.size, identification) != S7COMMPLUS_OK) {
+            status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed I&M record %u", (unsigned)records[index]);
+        }
+    }
+    s7cp_buf_free(&reply);
+    if (status != S7COMMPLUS_OK) s7commplus_identification_clear(identification);
+    if (status == S7COMMPLUS_OK) client->error[0] = '\0';
     return status;
 }
