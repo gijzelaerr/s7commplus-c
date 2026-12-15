@@ -8,6 +8,7 @@
 #include "buffer.h"
 #include "crypto.h"
 #include "device.h"
+#include "s7commplus/values.h"
 #include "keyed.h"
 #include "s7commplus/legitimation.h"
 #include "codec.h"
@@ -50,6 +51,10 @@ typedef struct data_subscription {
 } data_subscription;
 
 struct s7commplus_client {
+    /* The tag catalog: a browse, and its entries sorted by name. */
+    s7commplus_variable *catalog;
+    const s7commplus_variable **catalog_index;
+    size_t catalog_count;
     s7cp_transport transport;
     s7cp_tls *tls;
     int tls_active;
@@ -248,6 +253,7 @@ static void abandon(s7commplus_client *client) {
 void s7commplus_client_free(s7commplus_client *client) {
     if (client == NULL) return;
     s7commplus_client_disconnect(client);
+    s7commplus_invalidate_tag_catalog(client);
     s7cp_buf_free(&client->rx);
     s7cp_buf_free(&client->last_raw_reply);
     free(client);
@@ -2459,5 +2465,323 @@ s7commplus_status s7commplus_read_identification(s7commplus_client *client, s7co
     s7cp_buf_free(&reply);
     if (status != S7COMMPLUS_OK) s7commplus_identification_clear(identification);
     if (status == S7COMMPLUS_OK) client->error[0] = '\0';
+    return status;
+}
+
+/* --- Named tags: the tag catalog, raw and typed reads and writes --- */
+
+/* The PValue datatype a read of a software datatype answers with (s7commplus catalog.py
+ * _WIRE_TYPES), or 0. */
+static uint8_t wire_type(uint32_t code) {
+    switch (code) {
+    case S7COMMPLUS_SDT_BOOL:
+    case S7COMMPLUS_SDT_BBOOL: return S7COMMPLUS_DT_BOOL;
+    case S7COMMPLUS_SDT_BYTE:
+    case S7COMMPLUS_SDT_CHAR:
+    case 200: return S7COMMPLUS_DT_BYTE;
+    case S7COMMPLUS_SDT_WORD:
+    case S7COMMPLUS_SDT_S5TIME: return S7COMMPLUS_DT_WORD;
+    case S7COMMPLUS_SDT_INT:
+    case 192:
+    case 193: return S7COMMPLUS_DT_INT;
+    case S7COMMPLUS_SDT_DWORD:
+    case 134:
+    case 171: return S7COMMPLUS_DT_DWORD;
+    case S7COMMPLUS_SDT_DINT:
+    case S7COMMPLUS_SDT_TIME: return S7COMMPLUS_DT_DINT;
+    case S7COMMPLUS_SDT_REAL: return S7COMMPLUS_DT_REAL;
+    case S7COMMPLUS_SDT_DATE:
+    case S7COMMPLUS_SDT_UINT:
+    case S7COMMPLUS_SDT_WCHAR: return S7COMMPLUS_DT_UINT;
+    case S7COMMPLUS_SDT_TIME_OF_DAY:
+    case S7COMMPLUS_SDT_UDINT:
+    case 201: return S7COMMPLUS_DT_UDINT;
+    case S7COMMPLUS_SDT_DATE_AND_TIME:
+    case S7COMMPLUS_SDT_LDT: return S7COMMPLUS_DT_TIMESTAMP;
+    case S7COMMPLUS_SDT_LREAL: return S7COMMPLUS_DT_LREAL;
+    case S7COMMPLUS_SDT_ULINT:
+    case S7COMMPLUS_SDT_LTOD: return S7COMMPLUS_DT_ULINT;
+    case S7COMMPLUS_SDT_LINT: return S7COMMPLUS_DT_LINT;
+    case S7COMMPLUS_SDT_LWORD: return S7COMMPLUS_DT_LWORD;
+    case S7COMMPLUS_SDT_USINT: return S7COMMPLUS_DT_USINT;
+    case S7COMMPLUS_SDT_SINT: return S7COMMPLUS_DT_SINT;
+    case S7COMMPLUS_SDT_WSTRING: return S7COMMPLUS_DT_WSTRING;
+    case S7COMMPLUS_SDT_LTIME: return S7COMMPLUS_DT_TIMESPAN;
+    default: break;
+    }
+    if ((code >= 144 && code <= 156) || (code >= 168 && code <= 170)) return S7COMMPLUS_DT_WORD;
+    if ((code >= 160 && code <= 164) || (code >= 195 && code <= 197)) return S7COMMPLUS_DT_INT;
+    if (code >= 128 && code <= 130) return S7COMMPLUS_DT_DWORD;
+    if ((code >= 173 && code <= 175) || (code >= 208 && code <= 210)) return S7COMMPLUS_DT_UINT;
+    return 0;
+}
+
+s7commplus_status s7cp_tag_write_pvalue(uint32_t softdatatype, const uint8_t *raw, size_t size, s7cp_buf *out) {
+    /* A CHAR goes out as a USINT, a STRING and a WSTRING as USINT and UINT arrays of [max
+     * length, length, characters...] and a DATE_AND_TIME as an array of its eight BCD bytes:
+     * an S7-1500 (CPU 1512SP-1 PN, FW V2.9) and PLCSIM Advanced V8 accept these and refuse the
+     * scalar forms (s7commplus catalog.py _WRITE_FORMS; not checked on an S7-1200). */
+    uint8_t array_type = 0;
+    if (softdatatype == S7COMMPLUS_SDT_STRING || softdatatype == S7COMMPLUS_SDT_DATE_AND_TIME) {
+        array_type = S7COMMPLUS_DT_USINT;
+    } else if (softdatatype == S7COMMPLUS_SDT_WSTRING) {
+        array_type = S7COMMPLUS_DT_UINT;
+    }
+    if (array_type != 0) {
+        size_t element = array_type == S7COMMPLUS_DT_UINT ? 2 : 1;
+        if (size % element != 0) return S7COMMPLUS_ERR_RANGE;
+        s7cp_buf_u8(out, 0x10);
+        s7cp_buf_u8(out, array_type);
+        s7cp_buf_vlq_u32(out, (uint32_t)(size / element));
+        s7cp_buf_append(out, raw, size);
+        return out->failed ? S7COMMPLUS_ERR_NO_MEMORY : S7COMMPLUS_OK;
+    }
+    uint8_t datatype = softdatatype == S7COMMPLUS_SDT_CHAR ? S7COMMPLUS_DT_USINT : wire_type(softdatatype);
+    if (datatype == 0) return S7COMMPLUS_ERR_UNSUPPORTED;
+    size_t width = s7commplus_datatype_width(datatype);
+    if (width == 0 || size != width) return S7COMMPLUS_ERR_RANGE;
+    uint64_t bits = 0;
+    for (size_t index = 0; index < size; index++) bits = bits << 8 | raw[index];
+    if (datatype == S7COMMPLUS_DT_DINT) bits = (uint64_t)(int64_t)(int32_t)(uint32_t)bits;
+    uint8_t encoded[16];
+    size_t length = s7commplus_pvalue_encode_number(datatype, bits, encoded, sizeof encoded);
+    if (length == 0 || length > sizeof encoded) return S7COMMPLUS_ERR_UNSUPPORTED;
+    s7cp_buf_append(out, encoded, length);
+    return out->failed ? S7COMMPLUS_ERR_NO_MEMORY : S7COMMPLUS_OK;
+}
+
+static int compare_tag_names(const void *a, const void *b) {
+    const s7commplus_variable *const *x = a;
+    const s7commplus_variable *const *y = b;
+    return strcmp((*x)->name, (*y)->name);
+}
+
+void s7commplus_invalidate_tag_catalog(s7commplus_client *client) {
+    s7commplus_variables_free(client->catalog, client->catalog_count);
+    free(client->catalog_index);
+    client->catalog = NULL;
+    client->catalog_index = NULL;
+    client->catalog_count = 0;
+}
+
+s7commplus_status s7commplus_refresh_tag_catalog(s7commplus_client *client) {
+    s7commplus_variable *variables;
+    size_t count;
+    S7CP_TRY(s7commplus_browse(client, &variables, &count));
+    const s7commplus_variable **index = malloc((count > 0 ? count : 1) * sizeof *index);
+    if (index == NULL) {
+        s7commplus_variables_free(variables, count);
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
+    for (size_t i = 0; i < count; i++) index[i] = &variables[i];
+    qsort(index, count, sizeof *index, compare_tag_names);
+    for (size_t i = 1; i < count; i++) {
+        if (strcmp(index[i - 1]->name, index[i]->name) == 0) {
+            s7commplus_status status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "duplicate tag name %s", index[i]->name);
+            free(index);
+            s7commplus_variables_free(variables, count);
+            return status;
+        }
+    }
+    s7commplus_invalidate_tag_catalog(client);
+    client->catalog = variables;
+    client->catalog_index = index;
+    client->catalog_count = count;
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_tag_catalog(s7commplus_client *client, const s7commplus_variable **tags, size_t *count) {
+    if (client->catalog_count == 0) S7CP_TRY(s7commplus_refresh_tag_catalog(client));
+    *tags = client->catalog;
+    *count = client->catalog_count;
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_resolve_tag(s7commplus_client *client, const char *name, const s7commplus_variable **tag) {
+    if (name == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no tag name");
+    if (client->catalog_count == 0) S7CP_TRY(s7commplus_refresh_tag_catalog(client));
+    s7commplus_variable key;
+    memset(&key, 0, sizeof key);
+    key.name = (char *)(uintptr_t)name;
+    const s7commplus_variable *key_pointer = &key;
+    const s7commplus_variable **found =
+        bsearch(&key_pointer, client->catalog_index, client->catalog_count, sizeof *client->catalog_index,
+                compare_tag_names);
+    if (found == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "unknown tag %s", name);
+    *tag = *found;
+    return S7COMMPLUS_OK;
+}
+
+/* The read and write address of a tag. Its symbol CRC is 0 (no layout check): the browsed
+ * CRC is not the value real CPUs validate, and they reject it (s7commplus). */
+static s7commplus_status tag_address(s7commplus_client *client, const s7commplus_variable *tag, s7cp_address *address) {
+    uint32_t area;
+    size_t lid_count;
+    if (s7commplus_parse_access_sequence(tag->access_sequence, &area, address->lids, 16, &lid_count) != S7COMMPLUS_OK ||
+        lid_count == 0) {
+        return fail(client, S7COMMPLUS_ERR_PROTOCOL, "tag %s has an invalid access sequence", tag->name);
+    }
+    address->area = area;
+    address->sub_area = area >= S7CP_ID_DB_ACCESS_AREA_BASE ? S7CP_ID_DB_VALUE_ACTUAL : S7CP_ID_CONTROLLER_AREA_VALUE_ACTUAL;
+    address->lid_count = lid_count;
+    address->symbol_crc = 0;
+    return S7COMMPLUS_OK;
+}
+
+void s7commplus_tag_results_clear(s7commplus_tag_result *results, size_t count) {
+    if (results == NULL) return;
+    for (size_t i = 0; i < count; i++) {
+        free(results[i].data);
+        results[i].data = NULL;
+        results[i].size = 0;
+    }
+}
+
+s7commplus_status s7commplus_read_tags(s7commplus_client *client, const char *const *names, size_t count,
+                                       s7commplus_tag_result *results) {
+    if (count == 0) return S7COMMPLUS_OK;
+    if (names == NULL || results == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no names");
+    memset(results, 0, count * sizeof *results);
+    s7cp_address *addresses = calloc(count, sizeof *addresses);
+    s7cp_read_result *reads = calloc(count, sizeof *reads);
+    if (addresses == NULL || reads == NULL) {
+        free(addresses);
+        free(reads);
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
+    s7commplus_status status = S7COMMPLUS_OK, overall = S7COMMPLUS_OK;
+    for (size_t i = 0; i < count && status == S7COMMPLUS_OK; i++) {
+        const s7commplus_variable *tag;
+        status = s7commplus_resolve_tag(client, names[i], &tag);
+        if (status == S7COMMPLUS_OK) status = tag_address(client, tag, &addresses[i]);
+    }
+    for (size_t i = 0; i < count; i++) s7cp_buf_init(&reads[i].value);
+    size_t first = 0;
+    while (first < count && status == S7COMMPLUS_OK) {
+        size_t chunk = next_chunk(client, first, count, read_payload_size, addresses);
+        status = read_addresses(client, addresses + first, chunk, reads + first);
+        if (status == S7COMMPLUS_ERR_PLC) {
+            overall = S7COMMPLUS_ERR_PLC;
+            status = S7COMMPLUS_OK;
+        }
+        first += chunk;
+    }
+    for (size_t i = 0; i < count && status == S7COMMPLUS_OK; i++) {
+        results[i].error = reads[i].error;
+        if (!reads[i].has_value) {
+            if (results[i].error == 0) results[i].error = UINT64_MAX;
+            overall = S7COMMPLUS_ERR_PLC;
+            continue;
+        }
+        results[i].size = reads[i].value.size;
+        results[i].data = reads[i].value.data != NULL ? reads[i].value.data : malloc(1);
+        reads[i].value.data = NULL;
+        if (results[i].data == NULL) status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
+    for (size_t i = 0; i < count; i++) s7cp_buf_free(&reads[i].value);
+    free(addresses);
+    free(reads);
+    if (status != S7COMMPLUS_OK) {
+        s7commplus_tag_results_clear(results, count);
+        return status;
+    }
+    if (overall != S7COMMPLUS_OK) return fail(client, overall, "the PLC refused one or more tags");
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_write_tags(s7commplus_client *client, const char *const *names,
+                                        const uint8_t *const *data, const size_t *sizes, size_t count,
+                                        uint64_t *errors) {
+    if (count == 0) return S7COMMPLUS_OK;
+    if (names == NULL || data == NULL || sizes == NULL || errors == NULL) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no names or values");
+    }
+    memset(errors, 0, count * sizeof *errors);
+    s7cp_address *addresses = calloc(count, sizeof *addresses);
+    s7cp_buf *values = calloc(count, sizeof *values);
+    const uint8_t **value_data = calloc(count, sizeof *value_data);
+    size_t *value_sizes = calloc(count, sizeof *value_sizes);
+    s7commplus_status status = S7COMMPLUS_OK;
+    if (addresses == NULL || values == NULL || value_data == NULL || value_sizes == NULL) {
+        status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
+    /* Every value is encoded before anything is sent. */
+    for (size_t i = 0; i < count && status == S7COMMPLUS_OK; i++) {
+        const s7commplus_variable *tag;
+        s7cp_buf_init(&values[i]);
+        status = s7commplus_resolve_tag(client, names[i], &tag);
+        if (status == S7COMMPLUS_OK) status = tag_address(client, tag, &addresses[i]);
+        if (status != S7COMMPLUS_OK) break;
+        if (data[i] == NULL && sizes[i] > 0) {
+            status = fail(client, S7COMMPLUS_ERR_ARGUMENT, "no value for %s", names[i]);
+            break;
+        }
+        status = s7cp_tag_write_pvalue(tag->softdatatype, data[i], sizes[i], &values[i]);
+        if (status != S7COMMPLUS_OK) {
+            status = fail(client, status == S7COMMPLUS_ERR_NO_MEMORY ? status : S7COMMPLUS_ERR_ARGUMENT,
+                          status == S7COMMPLUS_ERR_UNSUPPORTED ? "tag %s has a datatype without a write encoding"
+                                                               : "the value for %s does not fit its datatype",
+                          names[i]);
+            break;
+        }
+        value_data[i] = values[i].data;
+        value_sizes[i] = values[i].size;
+    }
+    if (status == S7COMMPLUS_OK) {
+        write_batch batch = {addresses, value_data, value_sizes};
+        status = write_batch_run(client, &batch, count, errors);
+    }
+    if (values != NULL) {
+        for (size_t i = 0; i < count; i++) s7cp_buf_free(&values[i]);
+    }
+    free(addresses);
+    free(values);
+    free(value_data);
+    free(value_sizes);
+    return status;
+}
+
+s7commplus_status s7commplus_read_tag(s7commplus_client *client, const char *name, uint8_t **data, size_t *size) {
+    s7commplus_tag_result result;
+    s7commplus_status status = s7commplus_read_tags(client, &name, 1, &result);
+    if (status == S7COMMPLUS_ERR_PLC) client->last_return_value = result.error;
+    if (status != S7COMMPLUS_OK) return status;
+    *data = result.data;
+    *size = result.size;
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_write_tag(s7commplus_client *client, const char *name, const uint8_t *data, size_t size) {
+    uint64_t error = 0;
+    s7commplus_status status = s7commplus_write_tags(client, &name, &data, &size, 1, &error);
+    if (status == S7COMMPLUS_ERR_PLC) client->last_return_value = error;
+    return status;
+}
+
+s7commplus_status s7commplus_read_value(s7commplus_client *client, const char *name, s7commplus_value *value) {
+    const s7commplus_variable *tag;
+    S7CP_TRY(s7commplus_resolve_tag(client, name, &tag));
+    uint32_t softdatatype = tag->softdatatype;
+    uint8_t *data;
+    size_t size;
+    S7CP_TRY(s7commplus_read_tag(client, name, &data, &size));
+    s7commplus_status status = s7commplus_value_decode(softdatatype, data, size, value);
+    free(data);
+    if (status != S7COMMPLUS_OK) return fail(client, status, "out of memory");
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_write_value(s7commplus_client *client, const char *name, const s7commplus_value *value) {
+    const s7commplus_variable *tag;
+    S7CP_TRY(s7commplus_resolve_tag(client, name, &tag));
+    uint8_t *data;
+    size_t size;
+    s7commplus_status status = s7commplus_value_encode(tag->softdatatype, value, tag->string_length, &data, &size);
+    if (status != S7COMMPLUS_OK) {
+        return fail(client, status, "the value does not fit %s (softdatatype %u%s)", name, (unsigned)tag->softdatatype,
+                    status == S7COMMPLUS_ERR_RANGE ? ", out of range" : "");
+    }
+    status = s7commplus_write_tag(client, name, data, size);
+    free(data);
     return status;
 }

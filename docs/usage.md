@@ -97,6 +97,35 @@ Names follow the Python client: `DB5.motor.speed`, `DB41.aBool2d[0,2]`.
 `s7commplus_program_objects()` and `s7commplus_list_datablocks()` list the program's blocks,
 and `s7commplus_explore()` sends a raw EXPLORE request.
 
+## Tags by name
+
+The names are the ones `browse` lists. The client browses on first use and keeps the result
+as its tag catalog; call `s7commplus_refresh_tag_catalog()` after a program download, because
+the requests carry no layout check.
+
+```c
+s7commplus_value value;
+if (s7commplus_read_value(client, "DB5.motor.speed", &value) == S7COMMPLUS_OK) {
+    if (value.kind == S7COMMPLUS_VALUE_FLOAT) printf("%g\n", value.as.real);
+    s7commplus_value_clear(&value);
+}
+
+s7commplus_value speed = {0};
+speed.kind = S7COMMPLUS_VALUE_FLOAT;
+speed.as.real = 12.5;
+s7commplus_write_value(client, "DB5.motor.speed", &speed);
+```
+
+`s7commplus/values.h` lists the conversions: integers, floats, characters and UTF-8 text,
+dates, times of day, durations and date-times (with nanoseconds). A value that is not valid
+for its type comes back as `S7COMMPLUS_VALUE_RAW` with its bytes, so nothing read is lost; a
+value that does not fit is refused before anything is sent.
+
+`s7commplus_read_tags()` and `s7commplus_write_tags()` move the raw bytes of many tags at once,
+split by the batch limits. For a struct or an array, read its leaves:
+`s7commplus_tag_catalog()` lists the tags and `s7commplus_tag_is_member("DB5.motor", name)`
+picks the ones inside it.
+
 ## Subscriptions
 
 The PLC sends the initial values, then each change:
@@ -167,6 +196,9 @@ s7commplus::Client client;
 client.connect(options);
 for (const auto &variable : client.browse())
     std::cout << variable.name << '\n';
+
+client.write_value("DB5.motor.speed", s7commplus::Value::real(12.5));
+s7commplus::Value speed = client.read_value("DB5.motor.speed");
 
 auto item = s7commplus::SubscriptionItem::from_access_sequence("8A0E0005.A");
 auto id = client.create_subscription({item});

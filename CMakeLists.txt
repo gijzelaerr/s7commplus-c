@@ -36,6 +36,7 @@ add_library(s7commplus
   src/transport.c
   src/tree.c
   src/typeinfo.c
+  src/values.c
   src/vlq.c)
 add_library(s7commplus::s7commplus ALIAS s7commplus)
 target_include_directories(s7commplus PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -159,6 +160,10 @@ if(PROJECT_IS_TOP_LEVEL)
   target_link_libraries(test_device PRIVATE s7commplus)
   target_include_directories(test_device PRIVATE src)
   add_test(NAME device COMMAND test_device)
+  add_executable(test_values tests/test_values.c)
+  target_link_libraries(test_values PRIVATE s7commplus)
+  target_include_directories(test_values PRIVATE src)
+  add_test(NAME values COMMAND test_values)
   add_executable(test_typeinfo tests/test_typeinfo.c)
   target_link_libraries(test_typeinfo PRIVATE s7commplus)
   target_include_directories(test_typeinfo PRIVATE src tests)

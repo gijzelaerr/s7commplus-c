@@ -391,13 +391,68 @@ def case_browse() -> None:
         server.stop()
 
 
+def case_tags() -> None:
+    """Reads and writes by name: raw bytes against the Python client, typed values both ways."""
+    server = make_server()
+    server.register_db(
+        7,
+        {
+            "speed": ("LReal", 0), "flag": ("Bool", 8, 5), "name": ("String", 10), "wide": ("WString", 266),
+            "small": ("USInt", 778), "word": ("Word", 780), "big": ("ULInt", 782), "count": ("Int", 790),
+            "total": ("DInt", 792), "ratio": ("Real", 796), "neg": ("SInt", 800), "letter": ("Char", 801),
+        },
+        size=820,
+    )
+    server.start(host="127.0.0.1", port=0)
+    port = server.port
+    names = ["DB7.speed", "DB7.flag", "DB7.name", "DB7.wide", "DB7.small", "DB7.word", "DB7.big", "DB7.count",
+             "DB7.total", "DB7.ratio", "DB7.neg", "DB7.letter"]
+    try:
+        writes = [
+            ("DB7.speed", "-2.25", "-2.25"), ("DB7.flag", "true", "true"), ("DB7.name", "h\u00e9llo", "h\u00e9llo"),
+            ("DB7.wide", "h\u20ac\U0001F600", "h\u20ac\U0001F600"), ("DB7.small", "200", "200"),
+            ("DB7.word", "0x1234", "4660"), ("DB7.big", "18446744073709551615", "18446744073709551615"),
+            ("DB7.count", "-1234", "-1234"), ("DB7.total", "-2000000000", "-2000000000"), ("DB7.ratio", "1.5", "1.5"),
+            ("DB7.neg", "-5", "-5"), ("DB7.letter", "A", "U+0041"),
+        ]
+        session = Session(port)
+        try:
+            for name, text, _ in writes:
+                assert session.send(f"write-value {name} {text}") == ["ok"], name
+            for name, _, shown in writes:
+                assert session.send(f"read-value {name}") == [shown], name
+            # Raw bytes by name match the Python client's.
+            raws = {name: session.send(f"read-tag {name}")[0] for name in names}
+            # Out of range or of the wrong kind: refused before anything is sent.
+            for name, text in (("DB7.small", "256"), ("DB7.neg", "-129"), ("DB7.flag", "yes"), ("DB7.name", "x" * 255)):
+                reply = session.send(f"write-value {name} {text}")
+                assert reply and reply[0].startswith("error"), (name, reply)
+            assert session.send("read-tag DB7.nothing")[0].startswith("error")
+            assert session.send("write-tag DB7.count ff38") == ["ok"]
+            assert session.send("read-value DB7.count") == ["-200"]
+        finally:
+            session.close()
+        with Client() as client:
+            client.connect("127.0.0.1", port=port)
+            for name in names:
+                expected = client.read_tag(name).hex()
+                if name == "DB7.count":
+                    continue
+                assert raws[name] == expected, (name, raws[name], expected)
+            assert client.read_value("DB7.count") == -200
+            assert client.read_value("DB7.name") == "h\u00e9llo"
+    finally:
+        server.stop()
+
+
 class Session:
     """One `s7commplus-cli ... session`: a command per line, its output lines back."""
 
     def __init__(self, port: int, tls: list[str] | None = None) -> None:
         command = [CLI, *(tls or []), "127.0.0.1", str(port), "session"]
         self.process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+            encoding="utf-8",
         )
         self.lines: queue.Queue[str] = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
@@ -638,6 +693,7 @@ def main() -> int:
     cases: list[tuple[str, Callable[[], None]]] = [
         ("V1", case_v1),
         ("browse", case_browse),
+        ("tags", case_tags),
         ("subscriptions", case_subscriptions),
         ("V1 SessionKey", case_session_key),
     ]
