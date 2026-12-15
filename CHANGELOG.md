@@ -1,16 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- V1 SessionKey sessions send data requests (reads, writes, subscription and alarm deletes)
-  with the V2 ObjectQualifier, as the Python client does; a CPU 1512SP F-1 PN with FW V1.8.4
-  resets the connection on the V1 layout
-- When a PLC names no key and resets the connection on a wrong one, the client now goes on to
-  the next bundled key of the family instead of giving up
-- `s7commplus_read_value` and `s7commplus_write_value` (and the CLI's `read-value` and
-  `write-value`) take the name of a DTL, which the tag list holds as its eight members, as a
-  DATE_TIME with all nine fraction digits
-
 ## 0.1.0 (2026-12-15)
 
 The first release.
@@ -36,3 +25,7 @@ The first release.
 - Header-only C++17 wrapper
 - `s7commplus-cli` command-line client
 - CMake package (`find_package(s7commplus)`), pkg-config file and Doxygen API reference
+- V1 SessionKey sessions send data requests with the V2 ObjectQualifier, as the Python client
+  does, and a PLC that names no key gets the bundled keys of its family one by one, also when it
+  resets the connection on a wrong one (checked on a CPU 1512SP F-1 PN, FW V1.8.4)
+- A DTL reads and writes by name as a DATE_TIME with all nine fraction digits
