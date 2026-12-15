@@ -27,6 +27,8 @@ typedef struct s7cp_transport {
 
 /* Milliseconds of a monotonic clock. */
 int64_t s7cp_now_ms(void);
+/* Wait this many milliseconds. */
+void s7cp_sleep_ms(int milliseconds);
 
 void s7cp_transport_init(s7cp_transport *transport);
 /* TCP connect and the COTP connection request with the given TSAPs, by the deadline. */

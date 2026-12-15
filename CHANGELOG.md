@@ -11,6 +11,7 @@ The first release.
   symbolic access, EXPLORE
 - Browsing of program objects, data blocks and tags from the PLC's type information
 - Data subscriptions and alarms
+- CPU operating state and RUN/STOP, the PLC clock, and the CPU's identification
 - Header-only C++17 wrapper
 - `s7commplus-cli` command-line client
 - CMake package (`find_package(s7commplus)`), pkg-config file and Doxygen API reference

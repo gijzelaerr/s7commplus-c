@@ -39,6 +39,19 @@ int64_t s7cp_now_ms(void) {
 #endif
 }
 
+void s7cp_sleep_ms(int milliseconds) {
+    if (milliseconds <= 0) return;
+#ifdef _WIN32
+    Sleep((DWORD)milliseconds);
+#else
+    struct timespec delay;
+    delay.tv_sec = milliseconds / 1000;
+    delay.tv_nsec = (long)(milliseconds % 1000) * 1000000L;
+    while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
+    }
+#endif
+}
+
 static int remaining_ms(int64_t deadline_ms) {
     int64_t left = deadline_ms - s7cp_now_ms();
     if (left < 0) return 0;

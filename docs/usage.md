@@ -130,6 +130,27 @@ queued, dropped and missed notifications.
 texts are UTF-8, in the languages you ask for, with their `@N%fmt@` placeholders filled
 from the alarm's values.
 
+## The CPU
+
+```c
+s7commplus_cpu_state state;
+s7commplus_get_cpu_state(client, &state);              /* RUN, STOP or UNKNOWN */
+
+uint64_t now;
+s7commplus_get_plc_time(client, &now);                 /* ns since 1970 UTC */
+s7commplus_set_plc_time(client, now);
+
+s7commplus_identification id;
+if (s7commplus_read_identification(client, &id) == S7COMMPLUS_OK) {
+    if (id.has_im0) printf("%s %s\n", id.order_number, id.firmware);
+    s7commplus_identification_clear(&id);
+}
+```
+
+`s7commplus_set_operating_state(client, S7COMMPLUS_OPERATING_STATE_STOP, 20000)` stops the
+CPU and waits until it reports STOP. It stops or starts the PLC program: use it only where
+that is safe.
+
 ## C++
 
 The wrapper in `<s7commplus/s7commplus.hpp>` maps each C call onto a method of

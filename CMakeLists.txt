@@ -23,6 +23,7 @@ add_library(s7commplus
   src/buffer.c
   src/client.c
   src/codec.c
+  src/device.c
   src/crypto.c
   src/keyed.c
   src/legitimation.c
@@ -154,6 +155,10 @@ if(PROJECT_IS_TOP_LEVEL)
   target_link_libraries(test_legitimation PRIVATE s7commplus)
   target_include_directories(test_legitimation PRIVATE src)
   add_test(NAME legitimation COMMAND test_legitimation)
+  add_executable(test_device tests/test_device.c)
+  target_link_libraries(test_device PRIVATE s7commplus)
+  target_include_directories(test_device PRIVATE src)
+  add_test(NAME device COMMAND test_device)
   add_executable(test_typeinfo tests/test_typeinfo.c)
   target_link_libraries(test_typeinfo PRIVATE s7commplus)
   target_include_directories(test_typeinfo PRIVATE src tests)

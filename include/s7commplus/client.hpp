@@ -17,6 +17,19 @@
 
 namespace s7commplus {
 
+/// What a CPU reports about itself (s7commplus_identification); empty where the PLC refused the read.
+struct Identification {
+    std::optional<std::string> order_number;
+    std::optional<std::string> serial_number;
+    std::optional<std::uint16_t> hardware_revision;
+    std::optional<std::string> firmware;
+    std::optional<std::string> plant_designation;
+    std::optional<std::string> location;
+    std::optional<std::string> installation_date;
+    std::optional<std::string> additional_information;
+    std::optional<std::string> module_name;
+};
+
 /// A failed client call: the status, the client's message and, for a PLC refusal, its
 /// return value.
 class Error : public std::runtime_error {
@@ -304,6 +317,53 @@ public:
         std::vector<Alarm> out;
         for (std::size_t i = 0; i < alarms->count; i++) out.push_back(Alarm::from(alarms->alarms[i]));
         s7commplus_alarms_free(alarms);
+        return out;
+    }
+
+    /// The CPU's operating state (experimental, as in the reference).
+    s7commplus_cpu_state cpu_state() {
+        s7commplus_cpu_state state = S7COMMPLUS_CPU_UNKNOWN;
+        check(s7commplus_get_cpu_state(get(), &state));
+        return state;
+    }
+    /// Put the CPU in STOP or RUN and wait until it reports it (timeout_ms < 0: do not wait).
+    /// This stops or starts the PLC program: use it only where that is safe.
+    void set_operating_state(std::int32_t state, int timeout_ms = 20000) {
+        check(s7commplus_set_operating_state(get(), state, timeout_ms));
+    }
+    /// Send an operating-state request and return the PLC's return value, unjudged.
+    std::uint64_t request_operating_state(std::int32_t state) {
+        std::uint64_t return_value = 0;
+        check(s7commplus_request_operating_state(get(), state, &return_value));
+        return return_value;
+    }
+    /// The PLC clock in nanoseconds since 1970-01-01 UTC.
+    std::uint64_t plc_time_ns() {
+        std::uint64_t nanoseconds = 0;
+        check(s7commplus_get_plc_time(get(), &nanoseconds));
+        return nanoseconds;
+    }
+    /// Set the PLC clock, in nanoseconds since 1970-01-01 UTC.
+    void set_plc_time_ns(std::uint64_t nanoseconds) { check(s7commplus_set_plc_time(get(), nanoseconds)); }
+    /// The CPU's I&M records and module name; a field is empty when the PLC refused its read.
+    Identification read_identification() {
+        s7commplus_identification id;
+        check(s7commplus_read_identification(get(), &id));
+        Identification out;
+        if (id.has_im0) {
+            out.order_number = id.order_number;
+            out.serial_number = id.serial_number;
+            out.hardware_revision = id.hardware_revision;
+            out.firmware = id.firmware;
+        }
+        if (id.has_im1) {
+            out.plant_designation = id.plant_designation;
+            out.location = id.location;
+        }
+        if (id.has_im2) out.installation_date = id.installation_date;
+        if (id.has_im3) out.additional_information = id.additional_information;
+        if (id.module_name != nullptr) out.module_name = id.module_name;
+        s7commplus_identification_clear(&id);
         return out;
     }
 

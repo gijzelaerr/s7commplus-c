@@ -69,10 +69,11 @@ def run(
 
 
 def run_example(port: int, *extra: str) -> None:
-    """The C++ example writes DB2 and reads it back through the C++ wrapper."""
+    """The C++ example writes DB2, reads it back and reads the identification through the C++ wrapper."""
     result = subprocess.run([EXAMPLE, "127.0.0.1", str(port), *extra], capture_output=True, text=True, timeout=TIMEOUT)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "DB1.0: 00 01" in result.stdout, result.stdout
+    assert "CPU 6ES7 215-1AG40-0XB0, firmware V4.2.0, RUN" in result.stdout, result.stdout
 
 
 def make_server(version: int = ProtocolVersion.V1) -> Server:
@@ -164,12 +165,78 @@ def case_v1() -> None:
     server.start(host="127.0.0.1", port=0)
     try:
         check_reads_and_writes(server.port, server)
+        check_cpu(server.port, server)
         if EXAMPLE:
             run_example(server.port)
         # TLS against a plain V1 emulator fails cleanly.
         run(server.port, "info", tls=["--tls", "--timeout", "2000"], expect=1)
     finally:
         server.stop()
+
+
+def python_identification(port: int, tls: bool = False, ca: str | None = None) -> dict[str, str]:
+    """The identification as the Python client reads it, in the CLI's field names."""
+    with Client() as client:
+        if tls:
+            client.connect("127.0.0.1", port=port, use_tls=True, tls_ca=ca)
+        else:
+            client.connect("127.0.0.1", port=port)
+        identification = client.read_identification()
+    fields = {
+        "order-number": identification.order_number,
+        "serial-number": identification.serial_number,
+        "hardware-revision": identification.hardware_revision,
+        "firmware": identification.firmware,
+        "plant-designation": identification.plant_designation,
+        "location": identification.location,
+        "installation-date": identification.installation_date,
+        "additional-information": identification.additional_information,
+        "module-name": identification.module_name,
+    }
+    return {name: "-" if value is None else str(value) for name, value in fields.items()}
+
+
+def cli_identification(port: int, tls: list[str] | None = None) -> dict[str, str]:
+    command = [CLI, *(tls or []), "127.0.0.1", str(port), "identification"]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT, encoding="utf-8")
+    assert result.returncode == 0, result.stderr
+    return dict(line.split("\t", 1) for line in result.stdout.splitlines())
+
+
+def check_cpu(port: int, server: Server, tls: list[str] | None = None, python_tls: str | None = None) -> None:
+    """Operating state, clock and identification, against the emulator's state and the Python client."""
+    from s7commplus.server import CPUState
+
+    assert run(port, "cpu-state", tls=tls) == ["RUN"]
+    assert run(port, "set-state", "STOP", "5000", tls=tls) == ["ok"]
+    assert server.cpu_state == CPUState.STOP
+    assert run(port, "cpu-state", tls=tls) == ["STOP"]
+    assert run(port, "set-state", "RUN", tls=tls) == ["ok"]
+    assert server.cpu_state == CPUState.RUN
+    run(port, "set-state", "PAUSE", tls=tls, expect=2)
+
+    assert run(port, "time", tls=tls) == [str(server.plc_time_ns)]
+    assert run(port, "set-time", "1800000000123456789", tls=tls) == ["ok"]
+    assert server.plc_time_ns == 1800000000123456789
+    plain = not tls  # the Python client can join plain V1 and TLS sessions here, not the test-key2 ones
+    if plain:
+        with Client() as client:
+            client.connect("127.0.0.1", port=port)
+            assert client.get_plc_time() == datetime.datetime(2027, 1, 15, 8, 0, 0, 123456, tzinfo=datetime.timezone.utc)
+
+    got = cli_identification(port, tls)
+    if plain or python_tls is not None:
+        expected = python_identification(port, tls=python_tls is not None, ca=python_tls)
+        assert got == expected, (got, expected)
+    assert got["firmware"] == "V4.2.0" and got["module-name"] == "PLC_1", got
+    # A protected PLC refuses some reads before a login: those fields are "-".
+    server.refused_reads = {4063, 233}  # I&M1 and the module name
+    try:
+        got = cli_identification(port, tls)
+        assert got["plant-designation"] == "-" and got["location"] == "-" and got["module-name"] == "-", got
+        assert got["order-number"] == "6ES7 215-1AG40-0XB0" and got["installation-date"] == "2026-01-01 00:00", got
+    finally:
+        server.refused_reads = set()
 
 
 def tls_available() -> bool:
@@ -184,6 +251,7 @@ def case_v2_tls() -> None:
         server.start(host="127.0.0.1", port=0, use_tls=True, tls_cert=cert, tls_key=key)
         try:
             check_reads_and_writes(server.port, server, tls=["--tls"], version=2)
+            check_cpu(server.port, server, tls=["--tls"], python_tls=cert)
             if EXAMPLE:
                 run_example(server.port, "--tls")
             # Verified against the CA and the host name, and pinned.
@@ -502,6 +570,7 @@ def case_session_key() -> None:
                 info = run(server.port, "info", tls=KEY2_FLAGS)
                 assert info[-2:] == ["session-key", fingerprint], (label, info)
                 check_reads_and_writes(server.port, server, tls=KEY2_FLAGS)
+                check_cpu(server.port, server, tls=KEY2_FLAGS)
                 assert run(server.port, "read", "1", "2", "4", tls=KEY2_FLAGS, password="secret") == ["02030405"]
                 # Another key2 gives another session key, whose frames the emulator refuses.
                 run(server.port, "read", "1", "0", "1", tls=["--test-key2", "00" * 24, "--timeout", "2000"], expect=1)
