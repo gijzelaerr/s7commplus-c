@@ -140,8 +140,74 @@ static void test_program_objects(void) {
     s7commplus_program_objects_free(objects, count);
 }
 
+static int time_of(const char *hex, uint32_t rid, const char *expected) {
+    static uint8_t reply[4096];
+    size_t size = from_hex(hex, reply);
+    s7cp_buf time;
+    s7cp_buf_init(&time);
+    int found = s7cp_find_type_info_time(reply, size, rid, &time);
+    int ok;
+    if (expected == NULL) {
+        ok = !found;
+    } else {
+        uint8_t want[64];
+        size_t want_size = from_hex(expected, want);
+        ok = found && time.size == want_size && memcmp(time.data, want, want_size) == 0;
+    }
+    s7cp_buf_free(&time);
+    return ok;
+}
+
+/* The modification times the program-change check compares, as s7commplus
+ * find_object_attribute and _type_info_times (tests/test_s7_stale_tags.py) read them. */
+static void test_modification_times(void) {
+    /* EXPLORE(0x92000001, [529]) answered by PLCSIM Advanced V8.0 (CPU 1511, FW V2.9). */
+    CHECK(time_of("000000021909a192000001837f2000a384110005a8dbe6da96e7caf3f6a200000000", 0x92000001u,
+                  "516f35a2d9e573f6"));
+    /* Built as the reference's tests build them (_object, _explore_response). */
+    CHECK(time_of("00a190000001837f0000a38169000501a38411000582a3a2d9f110a2", 0x90000001u, "0000001234567890"));
+    /* A stray object tag in the header, and a nested object. */
+    CHECK(time_of("0000a109a190000001837f0000a38411000507a2", 0x90000001u, "0000000000000007"));
+    CHECK(time_of("00a100000001837f0000a190000001837f0000a38411000507a2a2", 0x90000001u, "0000000000000007"));
+    /* Nothing learned: absent attribute, another object, a PLC error, no object, a cut value. */
+    CHECK(time_of("00a190000001837f0000a38169000501a2", 0x90000001u, NULL));
+    CHECK(time_of("00a190000002837f0000a38411000507a2", 0x90000001u, NULL));
+    CHECK(time_of("828001a190000001837f0000a38411000507a2", 0x90000001u, NULL));
+    CHECK(time_of("00", 0x90000001u, NULL));
+    CHECK(time_of("00a190000001837f0000a3", 0x90000001u, NULL));
+    CHECK(time_of("", 0x90000001u, NULL));
+    /* Nested past the depth limit, as the reference's DEEPLY_NESTED. */
+    static char deep[2 + 16 * 200 + 1];
+    strcpy(deep, "00");
+    for (int i = 0; i < 200; i++) strcat(deep, "a190000001000000");
+    CHECK(time_of(deep, 0x90000001u, NULL));
+
+    /* The captured container: DB41's type has a time; IArea's type is not in it. */
+    static uint8_t reply[sizeof ALLTYPES_TYPE_INFO_HEX / 2];
+    size_t size = from_hex(ALLTYPES_TYPE_INFO_HEX, reply);
+    CHECK(time_of(ALLTYPES_TYPE_INFO_HEX, 0x92000029u, "61a36bbb4ce8f328"));
+    s7commplus_variable *variables;
+    size_t count;
+    s7cp_type_time *times;
+    size_t time_count;
+    CHECK(s7cp_build_variables_timed(reply, size, ROOTS, 2, &variables, &count, &times, &time_count) == S7COMMPLUS_OK);
+    CHECK(time_count == 1);
+    if (time_count == 1) {
+        static const uint8_t expected[] = {0x61, 0xa3, 0x6b, 0xbb, 0x4c, 0xe8, 0xf3, 0x28};
+        CHECK(times[0].rid == 0x92000029u && times[0].size == 8 && memcmp(times[0].time, expected, 8) == 0);
+    }
+    s7cp_type_times_free(times, time_count);
+    s7commplus_variables_free(variables, count);
+    /* Only roots count: without DB41 as a root, no time. */
+    CHECK(s7cp_build_variables_timed(reply, size, ROOTS + 1, 1, &variables, &count, &times, &time_count) == S7COMMPLUS_OK);
+    CHECK(time_count == 0);
+    s7cp_type_times_free(times, time_count);
+    s7commplus_variables_free(variables, count);
+}
+
 int main(void) {
     test_captured();
+    test_modification_times();
     test_cycle();
     test_program_objects();
     if (failures != 0) {

@@ -12,6 +12,8 @@
  *   info                                   protocol version, session id, TLS, device,
  *                                          protection level, session key ("-" without)
  *   renew                                  renew the V1 SessionKey now; prints "renewed"
+ *   program-changed                        browse again if the PLC program changed: "changed"
+ *                                          or "unchanged"
  *   reconnect                              a new session with the same options; prints
  *                                          "generation N"
  *   lost                                   "COUNT ID..." of the subscriptions lost with an
@@ -324,6 +326,13 @@ static int run(s7commplus_client *client, int argc, char **argv) {
                s7commplus_client_protocol_version(client), s7commplus_client_session_id(client),
                s7commplus_client_tls_active(client) ? "yes" : "no", s7commplus_client_device_string(client),
                s7commplus_client_protection_level(client), key != NULL ? key : "-");
+        return 0;
+    }
+    if (strcmp(command, "program-changed") == 0 && argc == 1) {
+        int changed;
+        status = s7commplus_refresh_caches_if_program_changed(client, &changed);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        puts(changed ? "changed" : "unchanged");
         return 0;
     }
     if (strcmp(command, "reconnect") == 0 && argc == 1) {

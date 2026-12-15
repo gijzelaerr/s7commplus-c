@@ -376,12 +376,22 @@ void s7commplus_identification_clear(s7commplus_identification *identification);
  * Reads and writes by the names browse() gives ("DB5.motor.speed"). The client browses once
  * on first use and keeps the result as its tag catalog until s7commplus_refresh_tag_catalog().
  * Requests carry symbol CRC 0 (no layout check), so refresh the catalog after a program
- * download before writing. */
+ * download before writing, or check with s7commplus_refresh_caches_if_program_changed(). */
 
 /** Browse again and replace the tag catalog. */
 s7commplus_status s7commplus_refresh_tag_catalog(s7commplus_client *client);
 /** Forget the tag catalog; the next name lookup browses again. */
 void s7commplus_invalidate_tag_catalog(s7commplus_client *client);
+/** Browse again when the PLC program changed since the catalog was browsed; `*changed` says
+ * whether it did. It compares the data-block list and, when that is unchanged, the type-info
+ * modification time of every browsed data block (one small EXPLORE each); a time that no
+ * longer answers counts as a change. Without a catalog it browses one.
+ *
+ * It narrows the window in which a stale address is used, it does not close it: a change
+ * confined to a nested UDT may not show in the block's own time, and a block whose time the
+ * PLC does not report is checked by the block list only. Refresh after a known download, and
+ * call this before writing after a possible one. */
+s7commplus_status s7commplus_refresh_caches_if_program_changed(s7commplus_client *client, int *changed);
 /** The catalog's tags, in browse order (browsed now if there is none). Valid until the next
  * refresh or invalidation. Use s7commplus_tag_is_member() to find a struct's or array's leaves. */
 s7commplus_status s7commplus_tag_catalog(s7commplus_client *client, const s7commplus_variable **tags, size_t *count);

@@ -11,7 +11,8 @@ The first release.
   symbolic access, EXPLORE
 - Browsing of program objects, data blocks and tags from the PLC's type information
 - Data subscriptions and alarms
-- Tag reads and writes by name, as raw bytes or typed values (`s7commplus/values.h`)
+- Tag reads and writes by name, as raw bytes or typed values (`s7commplus/values.h`), and a
+  program-change check that browses again after a download
 - CPU operating state and RUN/STOP, the PLC clock, and the CPU's identification
 - Reconnect, resubscribe and automatic reconnect of reads
 - Header-only C++17 wrapper

@@ -126,6 +126,12 @@ split by the batch limits. For a struct or an array, read its leaves:
 `s7commplus_tag_catalog()` lists the tags and `s7commplus_tag_is_member("DB5.motor", name)`
 picks the ones inside it.
 
+Named requests carry symbol CRC 0, so the PLC does not check that a cached address still
+names the same variable. After a known download call `s7commplus_refresh_tag_catalog()`;
+after a possible one, `s7commplus_refresh_caches_if_program_changed(client, &changed)`
+compares the data-block list and each block's type-info modification time and browses again
+when either changed.
+
 ## Subscriptions
 
 The PLC sends the initial values, then each change:

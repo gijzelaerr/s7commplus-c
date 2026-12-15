@@ -49,6 +49,7 @@ so it stays out of the process list.
 | `alarms [LCID,...]` | the active alarms |
 | `authenticate [USER]` | legitimate with each line of standard input in turn |
 | `renew` | renew the SessionKey |
+| `program-changed` | `changed` (and browses again) or `unchanged` |
 | `reconnect` | a new session; prints `generation N` |
 | `lost`, `forget-lost` | the count and ids of the lost subscriptions; forget them |
 | `resubscribe` | the count, then `OLD=NEW` per restored and `OLD!STATUS` per failed subscription |

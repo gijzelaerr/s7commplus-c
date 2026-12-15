@@ -39,9 +39,9 @@ from typing import Any
 from pathlib import Path
 
 from s7commplus import Client, Server
-from s7commplus.protocol import AccessLevel, DataType, ProtocolVersion
+from s7commplus.protocol import AccessLevel, DataType, FunctionCode, ProtocolVersion
 from s7commplus.v1_session_key.key_derivation import derive_session_key
-from s7commplus.vlq import encode_uint32_vlq
+from s7commplus.vlq import encode_uint32_vlq, encode_uint64_vlq
 
 CLI = ""
 EXAMPLE = ""
@@ -647,6 +647,64 @@ def case_reconnect() -> None:
             server.stop()
 
 
+class TimedServer(Server):
+    """Answers an EXPLORE of a generated type-info object for its modification time (529),
+    as PLCSIM Advanced V8.0 does (the capture in s7commplus tests/test_s7_stale_tags.py);
+    the plain emulator refuses it."""
+
+    def _typed_db(self, explore_id: int) -> Any:
+        for db in self._data_blocks.values():
+            if db.generated_type_info_rid == explore_id:
+                return db
+        return None
+
+    def _explore_object_exists(self, explore_id: int) -> bool:
+        return self._typed_db(explore_id) is not None or bool(super()._explore_object_exists(explore_id))
+
+    def _handle_explore(self, seq_num: int, session_id: int, request_data: bytes) -> bytes:
+        explore_id = struct.unpack_from(">I", request_data)[0] if len(request_data) >= 4 else 0
+        db = self._typed_db(explore_id)
+        if db is None:
+            return super()._handle_explore(seq_num, session_id, request_data)  # type: ignore[no-any-return]
+        response = bytearray(self._build_response_header(FunctionCode.EXPLORE, seq_num))
+        response += encode_uint32_vlq(0) + b"\xa1" + struct.pack(">I", explore_id) + encode_uint32_vlq(0x37F) + b"\x20\x00"
+        response += b"\xa3" + encode_uint32_vlq(529) + bytes([0x00, DataType.ULINT]) + encode_uint64_vlq(db.interface_modified_ns)
+        return bytes(response + b"\xa2" + struct.pack(">I", 0))
+
+
+def check_program_changed(server: Server, timed: bool) -> None:
+    session = Session(server.port)
+    try:
+        assert session.send("program-changed") == ["changed"]  # no catalog yet: browses one
+        if not timed:
+            # The emulator does not answer the time check: browse again once, then check the
+            # block by the block list only.
+            assert session.send("program-changed") == ["changed"]
+        assert session.send("program-changed") == ["unchanged"]
+        assert session.send("program-changed") == ["unchanged"]
+        server.register_raw_db(9, bytearray(4))  # a download that adds a block
+        assert session.send("program-changed") == ["changed"]
+        assert session.send("program-changed") == ["unchanged"]
+        db = getattr(server, "_data_blocks")[5]
+        db.interface_modified_ns += 1  # a download that changes DB5's interface only
+        assert session.send("program-changed") == ["changed" if timed else "unchanged"]
+        assert session.send("program-changed") == ["unchanged"]
+        assert session.send("read-value DB5.count") == ["0"]
+    finally:
+        session.close()
+
+
+def case_program_changed() -> None:
+    for server_class in (Server, TimedServer):
+        server = server_class()
+        server.register_db(5, {"temperature": ("Real", 0), "count": ("DInt", 4)}, size=8)
+        server.start(host="127.0.0.1", port=0)
+        try:
+            check_program_changed(server, timed=server_class is TimedServer)
+        finally:
+            server.stop()
+
+
 # The SessionKey emulator's challenge and the key2 the CLI uses instead of a random one.
 CHALLENGE = bytes(range(20))
 KEY2 = bytes(range(100, 124))
@@ -787,6 +845,7 @@ def main() -> int:
         ("subscriptions", case_subscriptions),
         ("V1 SessionKey", case_session_key),
         ("reconnect", case_reconnect),
+        ("program change", case_program_changed),
     ]
     if tls_available():
         cases.append(("V2 over TLS", case_v2_tls))

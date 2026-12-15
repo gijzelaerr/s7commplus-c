@@ -36,6 +36,13 @@ typedef struct frame_queue {
     size_t overflows;
 } frame_queue;
 
+/* A data block's identity in the block list, for detecting a program change. */
+typedef struct block_key {
+    char *name;
+    uint32_t number;
+    uint32_t rid;
+} block_key;
+
 /* What a data subscription was created with, to create it again after a reconnect. */
 typedef struct subscription_spec {
     uint32_t id;
@@ -66,6 +73,14 @@ struct s7commplus_client {
     s7commplus_variable *catalog;
     const s7commplus_variable **catalog_index;
     size_t catalog_count;
+    /* What the catalog was browsed from, for refresh_caches_if_program_changed. */
+    int has_catalog_layout;
+    block_key *catalog_blocks; /* sorted */
+    size_t catalog_block_count;
+    s7cp_type_time *type_times;
+    size_t type_time_count;
+    uint32_t *unanswered_times; /* type-info RIDs whose filtered EXPLORE gives no time */
+    size_t unanswered_count;
     s7cp_transport transport;
     s7cp_tls *tls;
     int tls_active;
@@ -1986,8 +2001,62 @@ static int reconnect_for_next_step(s7commplus_client *client, s7commplus_status 
     return *status == S7COMMPLUS_OK;
 }
 
+static void block_keys_free(block_key *keys, size_t count) {
+    for (size_t i = 0; i < count; i++) free(keys[i].name);
+    free(keys);
+}
+
+static int compare_block_keys(const void *a, const void *b) {
+    const block_key *left = a, *right = b;
+    int names = strcmp(left->name, right->name);
+    if (names != 0) return names;
+    if (left->number != right->number) return left->number < right->number ? -1 : 1;
+    if (left->rid != right->rid) return left->rid < right->rid ? -1 : 1;
+    return 0;
+}
+
+/* The sorted identity of a data-block list (s7commplus _block_signature). */
+static s7commplus_status block_signature(const s7commplus_program_object *blocks, size_t count, block_key **keys) {
+    *keys = calloc(count > 0 ? count : 1, sizeof **keys);
+    if (*keys == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
+    for (size_t i = 0; i < count; i++) {
+        size_t size = strlen(blocks[i].name) + 1;
+        (*keys)[i].name = malloc(size);
+        if ((*keys)[i].name == NULL) {
+            block_keys_free(*keys, i);
+            *keys = NULL;
+            return S7COMMPLUS_ERR_NO_MEMORY;
+        }
+        memcpy((*keys)[i].name, blocks[i].name, size);
+        (*keys)[i].number = s7commplus_program_object_number(&blocks[i]);
+        (*keys)[i].rid = blocks[i].rid;
+    }
+    qsort(*keys, count, sizeof **keys, compare_block_keys);
+    return S7COMMPLUS_OK;
+}
+
+static int same_blocks(const block_key *a, size_t a_count, const block_key *b, size_t b_count) {
+    if (a_count != b_count) return 0;
+    for (size_t i = 0; i < a_count; i++) {
+        if (compare_block_keys(&a[i], &b[i]) != 0) return 0;
+    }
+    return 1;
+}
+
+static s7commplus_status browse_layout(s7commplus_client *client, s7commplus_variable **variables, size_t *count,
+                                       block_key **keys, size_t *key_count, s7cp_type_time **times,
+                                       size_t *time_count);
+
 s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variable **variables, size_t *count) {
     RETRY_READ(client, s7commplus_browse(client, variables, count));
+    return browse_layout(client, variables, count, NULL, NULL, NULL, NULL);
+}
+
+/* browse, also giving the block-list signature and the type-info modification times when
+ * `keys` is not NULL. */
+static s7commplus_status browse_layout(s7commplus_client *client, s7commplus_variable **variables, size_t *count,
+                                       block_key **keys, size_t *key_count, s7cp_type_time **times,
+                                       size_t *time_count) {
     static const struct {
         const char *name;
         uint32_t access_rid, type_info_rid;
@@ -2034,8 +2103,20 @@ s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variab
         }
     }
     if (status == S7COMMPLUS_OK) {
-        status = s7commplus_build_variables(reply, reply_size, roots, root_count, variables, count);
+        status = s7cp_build_variables_timed(reply, reply_size, roots, root_count, variables, count, times, time_count);
         if (status != S7COMMPLUS_OK) failed(client, status, "reading the type information");
+    }
+    if (status == S7COMMPLUS_OK && keys != NULL) {
+        status = block_signature(blocks, block_count, keys);
+        if (status == S7COMMPLUS_OK) {
+            *key_count = block_count;
+        } else {
+            s7commplus_variables_free(*variables, *count);
+            *variables = NULL;
+            *count = 0;
+            s7cp_type_times_free(*times, *time_count);
+            fail(client, status, "out of memory");
+        }
     }
     free(reply);
     free(roots);
@@ -2883,18 +2964,44 @@ static int compare_tag_names(const void *a, const void *b) {
     return strcmp((*x)->name, (*y)->name);
 }
 
-void s7commplus_invalidate_tag_catalog(s7commplus_client *client) {
+static void forget_catalog(s7commplus_client *client) {
     s7commplus_variables_free(client->catalog, client->catalog_count);
     free(client->catalog_index);
     client->catalog = NULL;
     client->catalog_index = NULL;
     client->catalog_count = 0;
+    block_keys_free(client->catalog_blocks, client->catalog_block_count);
+    client->catalog_blocks = NULL;
+    client->catalog_block_count = 0;
+    s7cp_type_times_free(client->type_times, client->type_time_count);
+    client->type_times = NULL;
+    client->type_time_count = 0;
+    client->has_catalog_layout = 0;
+}
+
+void s7commplus_invalidate_tag_catalog(s7commplus_client *client) {
+    forget_catalog(client);
+    free(client->unanswered_times);
+    client->unanswered_times = NULL;
+    client->unanswered_count = 0;
+}
+
+static int is_unanswered(const s7commplus_client *client, uint32_t rid) {
+    for (size_t i = 0; i < client->unanswered_count; i++) {
+        if (client->unanswered_times[i] == rid) return 1;
+    }
+    return 0;
 }
 
 s7commplus_status s7commplus_refresh_tag_catalog(s7commplus_client *client) {
+    RETRY_READ(client, s7commplus_refresh_tag_catalog(client));
     s7commplus_variable *variables;
     size_t count;
-    S7CP_TRY(s7commplus_browse(client, &variables, &count));
+    block_key *keys;
+    size_t key_count;
+    s7cp_type_time *times;
+    size_t time_count;
+    S7CP_TRY(browse_layout(client, &variables, &count, &keys, &key_count, &times, &time_count));
     const s7commplus_variable **index = malloc((count > 0 ? count : 1) * sizeof *index);
     if (index == NULL) {
         s7commplus_variables_free(variables, count);
@@ -2907,14 +3014,120 @@ s7commplus_status s7commplus_refresh_tag_catalog(s7commplus_client *client) {
             s7commplus_status status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "duplicate tag name %s", index[i]->name);
             free(index);
             s7commplus_variables_free(variables, count);
+            block_keys_free(keys, key_count);
+            s7cp_type_times_free(times, time_count);
             return status;
         }
     }
-    s7commplus_invalidate_tag_catalog(client);
+    forget_catalog(client);
     client->catalog = variables;
     client->catalog_index = index;
     client->catalog_count = count;
+    client->catalog_blocks = keys;
+    client->catalog_block_count = key_count;
+    /* A time the filtered EXPLORE never answered stays unchecked (the block list still is). */
+    size_t kept = 0;
+    for (size_t i = 0; i < time_count; i++) {
+        if (is_unanswered(client, times[i].rid)) free(times[i].time);
+        else times[kept++] = times[i];
+    }
+    client->type_times = times;
+    client->type_time_count = kept;
+    client->has_catalog_layout = 1;
     return S7COMMPLUS_OK;
+}
+
+/* The modification time of one type-info object: *found 0 when the PLC does not report it. */
+static s7commplus_status type_info_time(s7commplus_client *client, uint32_t rid, s7cp_buf *time, int *found) {
+    static const uint32_t attribute = S7CP_ID_TYPE_MODIFICATION_TIME;
+    uint8_t *reply = NULL;
+    size_t size = 0;
+    *found = 0;
+    s7commplus_status status = s7commplus_explore(client, rid, &attribute, 1, &reply, &size);
+    if (status == S7COMMPLUS_OK) {
+        *found = s7cp_find_type_info_time(reply, size, rid, time);
+        free(reply);
+        return S7COMMPLUS_OK;
+    }
+    /* A refusal or a reply that does not decode teaches nothing; a lost connection does. */
+    if (status == S7COMMPLUS_ERR_PLC || status == S7COMMPLUS_ERR_TRUNCATED || status == S7COMMPLUS_ERR_TOO_LONG ||
+        status == S7COMMPLUS_ERR_RANGE || status == S7COMMPLUS_ERR_MALFORMED || status == S7COMMPLUS_ERR_UNSUPPORTED) {
+        return S7COMMPLUS_OK;
+    }
+    return status;
+}
+
+s7commplus_status s7commplus_refresh_caches_if_program_changed(s7commplus_client *client, int *changed) {
+    if (changed == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no result pointer given");
+    *changed = 0;
+    if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+    if (!client->has_catalog_layout) {
+        S7CP_TRY(s7commplus_refresh_tag_catalog(client));
+        *changed = 1;
+        return S7COMMPLUS_OK;
+    }
+    s7commplus_program_object *blocks;
+    size_t block_count;
+    S7CP_TRY(s7commplus_list_datablocks(client, &blocks, &block_count));
+    block_key *keys;
+    s7commplus_status status = block_signature(blocks, block_count, &keys);
+    s7commplus_program_objects_free(blocks, block_count);
+    if (status != S7COMMPLUS_OK) return fail(client, status, "out of memory");
+    int same = same_blocks(keys, block_count, client->catalog_blocks, client->catalog_block_count);
+    block_keys_free(keys, block_count);
+    if (!same) {
+        S7CP_TRY(s7commplus_refresh_tag_catalog(client));
+        *changed = 1;
+        return S7COMMPLUS_OK;
+    }
+    s7cp_buf current;
+    s7cp_buf_init(&current);
+    for (size_t i = 0; i < client->type_time_count; i++) {
+        uint32_t rid = client->type_times[i].rid;
+        int found;
+        status = type_info_time(client, rid, &current, &found);
+        if (status != S7COMMPLUS_OK) break;
+        if (found && current.size == client->type_times[i].size &&
+            (current.size == 0 || memcmp(current.data, client->type_times[i].time, current.size) == 0)) {
+            continue;
+        }
+        /* Changed, or no longer answers: a download may have replaced the type-info object. */
+        s7cp_buf seen;
+        s7cp_buf_init(&seen);
+        s7cp_buf_append(&seen, client->type_times[i].time, client->type_times[i].size);
+        if (seen.failed) {
+            status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+            break;
+        }
+        status = s7commplus_refresh_tag_catalog(client);
+        if (status == S7COMMPLUS_OK && !found) {
+            /* Still there and unchanged after the browse: the PLC does not answer the filtered
+             * EXPLORE for it. Check that block by its list entry only from now on, also after
+             * later browses (s7commplus forgets this at the next refresh and then reports a
+             * change on every check). */
+            for (size_t k = 0; k < client->type_time_count; k++) {
+                s7cp_type_time *entry = &client->type_times[k];
+                if (entry->rid != rid || entry->size != seen.size ||
+                    (seen.size > 0 && memcmp(entry->time, seen.data, seen.size) != 0)) {
+                    continue;
+                }
+                uint32_t *grown = realloc(client->unanswered_times, (client->unanswered_count + 1) * sizeof *grown);
+                if (grown != NULL) {
+                    client->unanswered_times = grown;
+                    client->unanswered_times[client->unanswered_count++] = rid;
+                    free(entry->time);
+                    memmove(entry, entry + 1, (client->type_time_count - k - 1) * sizeof *entry);
+                    client->type_time_count--;
+                }
+                break;
+            }
+        }
+        s7cp_buf_free(&seen);
+        if (status == S7COMMPLUS_OK) *changed = 1;
+        break;
+    }
+    s7cp_buf_free(&current);
+    return status;
 }
 
 s7commplus_status s7commplus_tag_catalog(s7commplus_client *client, const s7commplus_variable **tags, size_t *count) {

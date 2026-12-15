@@ -270,6 +270,12 @@ public:
     void refresh_tag_catalog() { check(s7commplus_refresh_tag_catalog(get())); }
     /// Forget the tag catalog; the next name lookup browses again.
     void invalidate_tag_catalog() noexcept { s7commplus_invalidate_tag_catalog(get()); }
+    /// Browse again when the PLC program changed; whether it did (see the C function).
+    bool refresh_caches_if_program_changed() {
+        int changed = 0;
+        check(s7commplus_refresh_caches_if_program_changed(get(), &changed));
+        return changed != 0;
+    }
     /// The catalog's tag named `name`.
     Variable resolve_tag(const std::string& name) {
         const s7commplus_variable* v = nullptr;
