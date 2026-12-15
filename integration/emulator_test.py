@@ -41,7 +41,7 @@ from pathlib import Path
 from s7commplus import Client, Server
 from s7commplus.protocol import AccessLevel, DataType, FunctionCode, Ids, ProtocolVersion
 from s7commplus.v1_session_key.key_derivation import derive_session_key
-from s7commplus.vlq import encode_uint32_vlq, encode_uint64_vlq
+from s7commplus.vlq import decode_uint32_vlq, encode_uint32_vlq, encode_uint64_vlq
 
 CLI = ""
 EXAMPLE = ""
@@ -956,6 +956,59 @@ class FamilyOnlyServer(SessionKeyServer):
             self._public_key_fingerprint = full
 
 
+class UnnamedKeyServer(SessionKeyServer):
+    """A CPU 1512SP F-1 PN on FW V1.8.4 as the lab saw it: its CreateObject names no public key,
+    and a SecurityKey for another key resets the connection instead of being refused."""
+
+    @staticmethod
+    def _build_server_session_version_struct() -> bytes:
+        paom = b"1;6ES7 512-1SK01-0AB0;V1.8"
+        return (
+            bytes([0x00, DataType.STRUCT])
+            + struct.pack(">I", 314)
+            + encode_uint32_vlq(315)
+            + bytes([0x00, DataType.UDINT])
+            + encode_uint32_vlq(ProtocolVersion.V1)
+            + encode_uint32_vlq(319)
+            + bytes([0x00, DataType.WSTRING])
+            + encode_uint32_vlq(len(paom))
+            + paom
+            + bytes([0x00])
+        )
+
+    def _handle_create_object(self, seq_num: int, request_data: bytes) -> bytes:
+        full = self._public_key_fingerprint
+        self._public_key_fingerprint = ""  # the emulator sends the challenge only with a fingerprint
+        try:
+            return super()._handle_create_object(seq_num, request_data)  # type: ignore[no-any-return]
+        finally:
+            self._public_key_fingerprint = full
+
+    @staticmethod
+    def _check_qualifier(request_data: bytes) -> None:
+        """Reset on the V1 ObjectQualifier layout of a data request: a 4-byte key qualifier, then the
+        IntegrityId and the 4-byte fill. The CPU accepts only the V2 layout (a VLQ and a
+        terminator) on its V1 SessionKey session."""
+        at = request_data.rfind(bytes([0x89, 0x6B, 0x00, DataType.UDINT]))
+        rest = request_data[at + 4 :] if at >= 0 else b""
+        if len(rest) >= 9 and rest[:4] == bytes(4):
+            _, consumed = decode_uint32_vlq(rest, 4)
+            if len(rest) - 4 - consumed == 4:
+                raise ConnectionResetError("V1 ObjectQualifier layout")
+
+    def _handle_get_multi_variables(self, seq_num: int, session_id: int, request_data: bytes) -> bytes:
+        self._check_qualifier(request_data)
+        return super()._handle_get_multi_variables(seq_num, session_id, request_data)  # type: ignore[no-any-return]
+
+    def _handle_set_multi_variables(self, seq_num: int, session_id: int, request_data: bytes) -> bytes:
+        if self._is_session_setup_write(request_data):
+            if not self._is_valid_session_key_setup(request_data):
+                raise ConnectionResetError("wrong SecurityKey")
+        else:
+            self._check_qualifier(request_data)
+        return super()._handle_set_multi_variables(seq_num, session_id, request_data)  # type: ignore[no-any-return]
+
+
 def session_key_server(fingerprint: str, family_only: bool = False, **options: object) -> Server:
     server_class = FamilyOnlyServer if family_only else SessionKeyServer
     server = server_class(
@@ -1045,6 +1098,22 @@ def case_session_key() -> None:
                 capture_output=True, text=True, timeout=TIMEOUT,
             )
             assert result.returncode == 1 and message in result.stderr, (other, result.stderr)
+    finally:
+        server.stop()
+
+    # A PLC that names no key and resets the connection on a wrong one (the lab's CPU 1512SP F-1
+    # PN, FW V1.8.4): the client recognises an S7-1500 from the device string and tries the
+    # family-00 keys, one session each, until the second one is accepted. Reads (browse's
+    # GetMultiVariables) and writes then use the V2 ObjectQualifier layout, which that CPU needs.
+    server = UnnamedKeyServer(public_key_fingerprint="00:181B7B0847D11694", session_challenge=CHALLENGE, session_key=SESSION_KEY)
+    server.register_raw_db(2, bytearray(16))
+    server.register_symbolic_db(1, bytearray(16), 0x90000001, b"", {(2,): ("Int", 0, 0)})
+    server.start(host="127.0.0.1", port=0)
+    try:
+        info = run(server.port, "info", tls=KEY2_FLAGS)
+        assert info[-2:] == ["session-key", "00:181B7B0847D11694"], info
+        run(server.port, "write", "2", "0", "0a0b", tls=KEY2_FLAGS)
+        assert run(server.port, "read", "2", "0", "2", tls=KEY2_FLAGS) == ["0a0b"]
     finally:
         server.stop()
 

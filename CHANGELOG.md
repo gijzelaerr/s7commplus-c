@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- V1 SessionKey sessions send data requests (reads, writes, subscription and alarm deletes)
+  with the V2 ObjectQualifier, as the Python client does; a CPU 1512SP F-1 PN with FW V1.8.4
+  resets the connection on the V1 layout
+- When a PLC names no key and resets the connection on a wrong one, the client now goes on to
+  the next bundled key of the family instead of giving up
+
 ## 0.1.0 (2026-12-15)
 
 The first release.
