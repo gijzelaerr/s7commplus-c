@@ -7,6 +7,10 @@
  *                       (s7commplus_find_preset_stream)
  *   props RID HEX   -> the block properties as integration/block_test.py prints them, or `err`
  *   xml HEX         -> the element tree of UTF-8 text, or `err` (the internal XML reader)
+ *   comments MAXC MAXD HEX [NAMEHEX...] -> `ok LANGS | ENTRIES | QUERIES` or `err STATUS`
+ *                       (s7commplus_collect_comments): LANGS the languages present, each
+ *                       entry NAME@LANG:TEXT,..., and for each query FIND@LANG:TEXT,...
+ *                       (s7commplus_comments_find and s7commplus_comments_languages)
  * Text goes out as hex; an absent value as `-`. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +20,7 @@
 #include "s7commplus/blob.h"
 #include "s7commplus/block.h"
 #include "s7commplus/client.h"
+#include "s7commplus/comments.h"
 
 static int hex_value(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -225,6 +230,55 @@ int main(int argc, char **argv) {
             } else {
                 print_properties(&properties);
                 s7commplus_block_properties_free(&properties);
+            }
+        } else if (strcmp(op, "comments") == 0) {
+            size_t max_comments = strtoul(next_word(&cursor), NULL, 10);
+            size_t max_depth = strtoul(next_word(&cursor), NULL, 10);
+            size_t size = unhex(next_word(&cursor), data);
+            s7commplus_comments comments;
+            status = s7commplus_collect_comments(data, size, max_comments, max_depth, &comments);
+            if (status != S7COMMPLUS_OK) {
+                printf("err %d\n", (int)status);
+            } else {
+                fputs("ok", stdout);
+                for (size_t i = 0; i < comments.language_count; i++) {
+                    putchar(' ');
+                    hex_text(comments.languages[i]);
+                }
+                fputs(" |", stdout);
+                for (size_t i = 0; i < comments.count; i++) {
+                    putchar(' ');
+                    hex_text(comments.entries[i].name);
+                    for (size_t k = 0; k < comments.entries[i].text_count; k++) {
+                        putchar(k == 0 ? '@' : ',');
+                        hex_text(comments.entries[i].texts[k].language);
+                        putchar(':');
+                        hex_text(comments.entries[i].texts[k].text);
+                    }
+                }
+                fputs(" |", stdout);
+                s7commplus_comment_text *found = calloc(comments.language_count + 1, sizeof *found);
+                for (;;) {
+                    char *query_hex = next_word(&cursor);
+                    if (*query_hex == '\0' || found == NULL) break;
+                    uint8_t *query = malloc(strlen(query_hex) / 2 + 1);
+                    if (query == NULL) break;
+                    query[unhex(query_hex, query)] = 0;
+                    putchar(' ');
+                    hex_text(s7commplus_comments_find(&comments, (const char *)query, NULL));
+                    size_t count = s7commplus_comments_languages(&comments, (const char *)query, found,
+                                                                 comments.language_count);
+                    for (size_t k = 0; k < count; k++) {
+                        putchar(k == 0 ? '@' : ',');
+                        hex_text(found[k].language);
+                        putchar(':');
+                        hex_text(found[k].text);
+                    }
+                    free(query);
+                }
+                free(found);
+                putchar('\n');
+                s7commplus_comments_free(&comments);
             }
         } else if (strcmp(op, "xml") == 0) {
             size_t size = unhex(next_word(&cursor), data);

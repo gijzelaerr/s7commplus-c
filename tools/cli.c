@@ -19,6 +19,10 @@
  *   block-properties TYPE NAME|NUMBER       a block's properties (TYPE: DB, FB, FC or OB), one
  *                                          "FIELD<TAB>VALUE" line each, absent ones left out;
  *                                          title and comment lines carry LANGUAGE<TAB>TEXT
+ *   comments [NAME...]                     the TIA comments (needs --zlib-dicts): without
+ *                                          names every "NAME<TAB>LANGUAGE<TAB>TEXT", else
+ *                                          "NAME<TAB>TEXT" (find, "-" for none) per name;
+ *                                          tabs, newlines and backslashes escaped C-style
  *   program-changed                        browse again if the PLC program changed: "changed"
  *                                          or "unchanged"
  *   reconnect                              a new session with the same options; prints
@@ -93,6 +97,7 @@
 #include "s7commplus/blob.h"
 #include "s7commplus/block.h"
 #include "s7commplus/client.h"
+#include "s7commplus/comments.h"
 
 static int usage(void) {
     fputs("usage: s7commplus-cli [--tls] [--auto-reconnect] [--ca FILE] [--cert FILE] [--key FILE] [--pin HEX] [--timeout MS]\n"
@@ -107,6 +112,17 @@ static unsigned long long number(const char *text, int *ok) {
     unsigned long long value = strtoull(text, &end, 0);
     if (*text == '\0' || *end != '\0') *ok = 0;
     return value;
+}
+
+/* Text on one line: tab, newline, carriage return and backslash escaped as in C. */
+static void print_escaped(const char *text) {
+    for (; *text != '\0'; text++) {
+        if (*text == '\t') fputs("\\t", stdout);
+        else if (*text == '\n') fputs("\\n", stdout);
+        else if (*text == '\r') fputs("\\r", stdout);
+        else if (*text == '\\') fputs("\\\\", stdout);
+        else putchar(*text);
+    }
 }
 
 static void print_hex(const uint8_t *data, size_t size) {
@@ -364,6 +380,32 @@ static int run(s7commplus_client *client, int argc, char **argv) {
         if (s7commplus_client_server_session_roles(client, &roles)) printf("roles 0x%08lx\n", (unsigned long)roles);
         else puts("roles -");
         printf("secured %s\n", s7commplus_client_secured_session(client) ? "yes" : "no");
+        return 0;
+    }
+    if (strcmp(command, "comments") == 0) {
+        s7commplus_comments comments;
+        status = s7commplus_get_comments(client, S7COMMPLUS_COMMENTS_MAX_COMMENTS, S7COMMPLUS_COMMENTS_MAX_DEPTH, &comments);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        if (argc == 1) {
+            for (size_t i = 0; i < comments.count; i++) {
+                for (size_t k = 0; k < comments.entries[i].text_count; k++) {
+                    print_escaped(comments.entries[i].name);
+                    putchar('\t');
+                    print_escaped(comments.entries[i].texts[k].language);
+                    putchar('\t');
+                    print_escaped(comments.entries[i].texts[k].text);
+                    putchar('\n');
+                }
+            }
+        }
+        for (int i = 1; i < argc; i++) {
+            const char *found = s7commplus_comments_find(&comments, argv[i], NULL);
+            print_escaped(argv[i]);
+            putchar('\t');
+            print_escaped(found != NULL ? found : "-");
+            putchar('\n');
+        }
+        s7commplus_comments_free(&comments);
         return 0;
     }
     if (strcmp(command, "block-properties") == 0 && argc == 3) {

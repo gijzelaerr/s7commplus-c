@@ -172,6 +172,22 @@ int main() {
         CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
     }
 
+    // Comments: a program reply without documents resolves to none; a cut one is malformed.
+    std::vector<std::uint8_t> program = {0x00, 0xa1, 0x00, 0x00, 0x00, 0x03, 0x93, 0x58, 0x00, 0x00, 0xa2};
+    s7commplus::Comments comments;
+    CHECK(s7commplus::Comments::collect(program.data(), program.size(), comments) == S7COMMPLUS_OK);
+    CHECK(comments.empty() && comments.languages_present().empty() && !comments.find("DB1.x") && !comments.get("DB1.x"));
+    CHECK(comments.languages("DB1.x").empty() && comments.entries().empty());
+    CHECK(s7commplus::Comments::collect(program.data(), 4, comments) == S7COMMPLUS_ERR_MALFORMED);
+    s7commplus::Comments taken = std::move(comments);
+    CHECK(taken.size() == 0 && comments.empty());
+    try {
+        client.get_comments();
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+
     std::puts("client C++ tests passed");
     return 0;
 }

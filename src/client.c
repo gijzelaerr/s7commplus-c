@@ -1,4 +1,5 @@
 #include "s7commplus/client.h"
+#include "s7commplus/comments.h"
 #include "s7commplus/blob.h"
 #include "s7commplus/block.h"
 
@@ -2059,6 +2060,26 @@ s7commplus_status s7commplus_block_properties_by_name(s7commplus_client *client,
     uint32_t rid;
     S7CP_TRY(find_block(client, type, name, 0, &rid));
     return explore_block(client, rid, properties);
+}
+
+/* --- TIA comments (s7commplus get_comments) --- */
+
+s7commplus_status s7commplus_get_comments(s7commplus_client *client, size_t max_comments, size_t max_depth,
+                                          s7commplus_comments *comments) {
+    if (comments == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no place for the comments");
+    memset(comments, 0, sizeof *comments);
+    uint8_t *reply = NULL;
+    size_t size = 0;
+    /* names and documents from one snapshot of the program */
+    S7CP_TRY(s7commplus_explore(client, S7CP_ID_PLC_PROGRAM_RID, s7commplus_comment_attributes, 3, &reply, &size));
+    s7commplus_status status = s7commplus_collect_comments(reply, size, max_comments, max_depth, comments);
+    free(reply);
+    if (status == S7COMMPLUS_ERR_RANGE) {
+        return fail(client, status, "the comments exceed %zu names or %zu levels of blocks typed with blocks",
+                    max_comments, max_depth);
+    }
+    if (status != S7COMMPLUS_OK) return fail(client, status, "malformed EXPLORE reply of the program");
+    return S7COMMPLUS_OK;
 }
 
 /* --- The program and its tags --- */

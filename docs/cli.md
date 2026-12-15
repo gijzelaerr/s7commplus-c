@@ -44,6 +44,7 @@ so it stays out of the process list.
 | `explore ID [ATTR,...]` | hex of the reply |
 | `explore-xml ID [ATTR,...]` | the decompressed XML of the reply, or `none` |
 | `block-properties TYPE NAME\|NUMBER` | `FIELD<TAB>VALUE` lines; `TYPE` is `DB`, `FB`, `FC` or `OB` |
+| `comments [NAME...]` | every `NAME<TAB>LANGUAGE<TAB>TEXT`, or `NAME<TAB>TEXT` (`-` for none) for each name asked; tabs, newlines and backslashes escaped |
 | `objects`, `datablocks` | one line per block: RID, class, number, name |
 | `browse` | one line per tag: name, access sequence, datatype, offsets, CRC, string length, dimensions |
 | `subscribe [--cycle MS] [--credit N] ACCESS[=REF]...` | the subscription id |

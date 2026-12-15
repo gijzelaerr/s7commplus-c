@@ -5,6 +5,7 @@
 #include "s7commplus/blob.hpp"
 #include "s7commplus/block.hpp"
 #include "s7commplus/client.hpp"
+#include "s7commplus/comments.hpp"
 #include "s7commplus/legitimation.hpp"
 #include "s7commplus/notification.hpp"
 #include "s7commplus/pvalue.hpp"

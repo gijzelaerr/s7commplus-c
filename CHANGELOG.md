@@ -20,6 +20,8 @@ The first release.
 - zlib decompression of the PLC's XML metadata with the Siemens preset dictionaries
   (loaded at runtime from a directory, not shipped) and `s7commplus_explore_xml`
 - Block properties: sizes, times, titles, comments, the IdentES header and a data block's kind
+- TIA comments resolved onto variable names, with the fallbacks from an element to its array
+  (`s7commplus/comments.h`)
 - Header-only C++17 wrapper
 - `s7commplus-cli` command-line client
 - CMake package (`find_package(s7commplus)`), pkg-config file and Doxygen API reference

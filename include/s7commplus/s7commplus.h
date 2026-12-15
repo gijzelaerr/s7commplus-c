@@ -8,6 +8,7 @@
 #include "s7commplus/blob.h"
 #include "s7commplus/block.h"
 #include "s7commplus/client.h"
+#include "s7commplus/comments.h"
 #include "s7commplus/legitimation.h"
 #include "s7commplus/notification.h"
 #include "s7commplus/pvalue.h"

@@ -139,6 +139,32 @@ the block's IdentES document, which needs the preset dictionaries loaded.
 `s7commplus_next_preset_header()` and `s7commplus_find_preset_stream()` work on EXPLORE replies
 you already have, as the Python client's `blob_decompressor` functions do.
 
+### Comments
+
+The comments typed in TIA Portal, keyed by the names `browse` lists. One EXPLORE of the
+program returns every block's interface and comments; a member typed with a UDT or an FB gets
+that block's comments, and an instance DB those of its FB. Load the preset dictionaries first.
+
+```c
+#include <s7commplus/comments.h>
+
+s7commplus_comments comments;
+if (s7commplus_get_comments(client, S7COMMPLUS_COMMENTS_MAX_COMMENTS, S7COMMPLUS_COMMENTS_MAX_DEPTH,
+                            &comments) == S7COMMPLUS_OK) {
+    const char *text = s7commplus_comments_find(&comments, "Tank.limits[2]", NULL);
+    printf("%s\n", text != NULL ? text : "(none)");
+    s7commplus_comments_free(&comments);
+}
+```
+
+`s7commplus_comments_find()` falls back from an element to its array (`"DB.values[3]"` to
+`"DB.values"`) and from a field of an array element to that field in every element
+(`"DB.motors[1].speed"` to `"DB.motors.speed"`); with a NULL language it answers in the first
+of `comments.languages` that has a text. `s7commplus_comments_languages()` gives every
+language's text, and `comments.entries` lists them all. The C++ `Client::get_comments()`
+returns a `s7commplus::Comments`. Like the Python client's, this is experimental and was
+verified there on S7-1200 and S7-1500 TLS sessions.
+
 ## Tags by name
 
 The names are the ones `browse` lists. The client browses on first use and keeps the result
