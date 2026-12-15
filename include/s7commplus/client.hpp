@@ -14,6 +14,7 @@
 
 #include "s7commplus/block.hpp"
 #include "s7commplus/client.h"
+#include "s7commplus/comments.hpp"
 #include "s7commplus/notification.hpp"
 #include "s7commplus/pvalue.hpp"
 #include "s7commplus/values.hpp"
@@ -325,6 +326,15 @@ public:
         s7commplus_block_properties c;
         check(s7commplus_block_properties_by_name(get(), type, name.c_str(), &c));
         return BlockProperties::take(c);
+    }
+
+    /// The comments typed in TIA Portal (experimental; needs the zlib dictionaries loaded):
+    /// see s7commplus_get_comments.
+    Comments get_comments(std::size_t max_comments = S7COMMPLUS_COMMENTS_MAX_COMMENTS,
+                          std::size_t max_depth = S7COMMPLUS_COMMENTS_MAX_DEPTH) {
+        s7commplus_comments c;
+        check(s7commplus_get_comments(get(), max_comments, max_depth, &c));
+        return Comments(c);
     }
 
     std::vector<ProgramObject> program_objects() { return objects(false); }

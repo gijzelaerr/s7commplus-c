@@ -25,6 +25,7 @@ add_library(s7commplus
   src/buffer.c
   src/client.c
   src/codec.c
+  src/comments.c
   src/device.c
   src/inflate.c
   src/crypto.c
@@ -32,6 +33,7 @@ add_library(s7commplus
   src/legitimation.c
   src/notification.c
   src/pvalue.c
+  src/pyobject.c
   src/session_key.c
   src/status.c
   src/text.c
@@ -172,6 +174,9 @@ if(PROJECT_IS_TOP_LEVEL)
   target_link_libraries(test_block PRIVATE s7commplus)
   target_include_directories(test_block PRIVATE src)
   add_test(NAME block COMMAND test_block)
+  add_executable(test_comments tests/test_comments.c)
+  target_link_libraries(test_comments PRIVATE s7commplus)
+  add_test(NAME comments COMMAND test_comments)
   add_executable(test_device tests/test_device.c)
   target_link_libraries(test_device PRIVATE s7commplus)
   target_include_directories(test_device PRIVATE src)

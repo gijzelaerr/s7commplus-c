@@ -9,6 +9,7 @@ with a header-only C++17 wrapper. The core has no dependencies; TLS uses OpenSSL
 - DB and memory-area reads and writes, browsing, and typed reads and writes of tags by name
 - Password legitimation, data subscriptions and alarms
 - CPU state, RUN/STOP, the PLC clock and identification
+- Block properties and TIA comments from the PLC's compressed XML metadata
 - Codecs checked against the [lean-s7commplus](https://github.com/gijzelaerr/lean-s7commplus)
   conformance corpus; client tested against the
   [s7commplus](https://github.com/gijzelaerr/s7commplus-python) emulator on Linux, macOS and Windows

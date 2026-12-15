@@ -33,7 +33,7 @@ this library with it.
 | Reconnect, resubscribe, automatic reconnect of reads | supported |
 | XML metadata: zlib streams with Siemens preset dictionaries, `explore_xml` | supported (the LGPL dictionaries are loaded at runtime, not shipped) |
 | Block properties (sizes, times, titles, comments, IdentES header, data block kind) | supported |
-| TIA comments | not yet |
+| TIA comments, resolved onto variable names (`get_comments`) | supported (experimental, as in the Python client) |
 | Subscription callbacks | not yet (poll with `receive_notification`) |
 | Block upload and download | not implemented (not in the Python client either) |
 
@@ -49,7 +49,10 @@ this library with it.
   preset dictionaries (whole, cut short, corrupted, embedded) and on EXPLORE replies captured
   from a CPU 1512SP (`integration/blob_test.py`). Block properties and the XML reader are
   compared the same way on built, cut and corrupted replies and the CPU 1512SP captures
-  (`integration/block_test.py`), and against the emulator.
+  (`integration/block_test.py`), and against the emulator. Comment resolution is compared on
+  generated programs (interfaces with Structs, arrays, sections, UDT and FB members, instance
+  DBs and process areas, plus cut and corrupted replies) including the `find` fallbacks
+  (`integration/comments_test.py`), and against the emulator.
 - Alarms are tested against captured and reference-built frames, because the emulator
   refuses alarm subscriptions.
 - **Not yet tested against a real PLC.** Use an isolated, non-safety-critical controller.

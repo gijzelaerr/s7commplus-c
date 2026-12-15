@@ -11,6 +11,7 @@
 #include "text.h"
 #include "s7commplus/typeinfo.h"
 #include "typeinfo_internal.h"
+#include "pyobject.h"
 #include "xml.h"
 
 #define ID_OBJECT_VARIABLE_TYPE_NAME 233u
@@ -140,201 +141,6 @@ static int decodable(uint8_t flags, uint8_t datatype) {
     return datatype <= S7COMMPLUS_DT_WSTRING || datatype == S7COMMPLUS_DT_S7STRING || datatype == S7COMMPLUS_DT_STRUCT;
 }
 
-/* --- The objects inside the block, skipped as s7commplus typeinfo.parse_object reads them ---
- *
- * decode_pvalue_to_bytes returns a fixed-size value or a string cut short as it is and
- * moves past the end of the reply; the walk then finds the block unterminated. Any other
- * failure inside such an object makes the reference give up on the rest of the block. */
-
-#define MAX_NESTING 200u
-
-static int py_vlq(const uint8_t *d, size_t n, size_t *pos, int kind, uint64_t *value) {
-    if (*pos >= n) return 0;
-    s7cp_reader reader = s7cp_reader_make(d, n);
-    reader.offset = *pos;
-    s7commplus_status status;
-    if (kind == 0) {
-        uint32_t v = 0;
-        status = s7cp_read_vlq_u32(&reader, &v);
-        *value = v;
-    } else if (kind == 1) {
-        status = s7cp_read_vlq_u64(&reader, value);
-    } else if (kind == 2) {
-        int32_t v;
-        status = s7cp_read_vlq_i32(&reader, &v);
-        *value = 0;
-    } else {
-        int64_t v;
-        status = s7cp_read_vlq_i64(&reader, &v);
-        *value = 0;
-    }
-    if (status != S7COMMPLUS_OK) return 0;
-    *pos = reader.offset;
-    return 1;
-}
-
-/* codec.decode_blob_element */
-static int py_blob(const uint8_t *d, size_t n, size_t *pos) {
-    uint64_t root, flags, length;
-    if (!py_vlq(d, n, pos, 0, &root)) return 0;
-    if (root > 1) {
-        if (*pos + 8 > n) return 0;
-        *pos += 8;
-        if (!py_vlq(d, n, pos, 0, &flags) || (flags != 0x02 && flags != 0x03 && flags != 0x83)) return 0;
-    }
-    if (!py_vlq(d, n, pos, 0, &length) || *pos + length > n) return 0;
-    *pos += (size_t)length;
-    return 1;
-}
-
-static size_t py_element_size(uint8_t datatype) {
-    switch (datatype) {
-    case S7COMMPLUS_DT_BOOL: case S7COMMPLUS_DT_USINT: case S7COMMPLUS_DT_BYTE: case S7COMMPLUS_DT_SINT: return 1;
-    case S7COMMPLUS_DT_UINT: case S7COMMPLUS_DT_WORD: case S7COMMPLUS_DT_INT: return 2;
-    case S7COMMPLUS_DT_REAL: case S7COMMPLUS_DT_DWORD: case S7COMMPLUS_DT_RID: return 4;
-    case S7COMMPLUS_DT_LREAL: case S7COMMPLUS_DT_TIMESTAMP: case S7COMMPLUS_DT_LWORD: return 8;
-    default: return 0;
-    }
-}
-
-static int py_vlq_kind(uint8_t datatype) {
-    if (datatype == S7COMMPLUS_DT_ULINT) return 1;
-    if (datatype == S7COMMPLUS_DT_DINT) return 2;
-    if (datatype == S7COMMPLUS_DT_LINT || datatype == S7COMMPLUS_DT_TIMESPAN) return 3;
-    return 0;
-}
-
-/* Where decode_pvalue_to_bytes leaves the offset (possibly past the end); 0 when it raises. */
-static int py_value(const uint8_t *d, size_t n, size_t *pos, unsigned depth) {
-    if (depth > MAX_NESTING || *pos + 2 > n) return 0;
-    uint8_t flags = d[*pos], datatype = d[*pos + 1];
-    unsigned kind = flags & 0x70u;
-    *pos += 2;
-    uint64_t value;
-    if (kind == 0x40) {
-        if (datatype != S7COMMPLUS_DT_BLOB && datatype != S7COMMPLUS_DT_WSTRING) return 0;
-        uint64_t keys[64];
-        size_t key_count = 0;
-        for (;;) {
-            if (!py_vlq(d, n, pos, 0, &value)) return 0;
-            if (value == 0) return 1;
-            for (size_t i = 0; i < key_count; i++) {
-                if (keys[i] == value) return 0;
-            }
-            if (key_count < 64) keys[key_count++] = value;
-            if (datatype == S7COMMPLUS_DT_BLOB) {
-                if (!py_blob(d, n, pos)) return 0;
-            } else {
-                uint64_t length;
-                if (!py_vlq(d, n, pos, 0, &length) || *pos + length > n) return 0;
-                *pos += (size_t)length;
-            }
-        }
-    }
-    if (kind == 0x10 || kind == 0x20) {
-        uint64_t count;
-        if (!py_vlq(d, n, pos, 0, &count)) return 0;
-        if (datatype == S7COMMPLUS_DT_BLOB) {
-            for (uint64_t i = 0; i < count; i++) {
-                if (!py_blob(d, n, pos)) return 0;
-            }
-            return 1;
-        }
-        size_t width = py_element_size(datatype);
-        if (width > 0) {
-            *pos += (size_t)count * width;
-            return 1;
-        }
-        for (uint64_t i = 0; i < count; i++) {
-            if (!py_vlq(d, n, pos, py_vlq_kind(datatype), &value)) return 0;
-        }
-        return 1;
-    }
-    if (kind != 0x00) return 0;
-    switch (datatype) {
-    case S7COMMPLUS_DT_NULL: return 1;
-    case S7COMMPLUS_DT_BOOL: case S7COMMPLUS_DT_USINT: case S7COMMPLUS_DT_BYTE: case S7COMMPLUS_DT_SINT:
-    case S7COMMPLUS_DT_UINT: case S7COMMPLUS_DT_WORD: case S7COMMPLUS_DT_INT: case S7COMMPLUS_DT_DWORD:
-    case S7COMMPLUS_DT_REAL: case S7COMMPLUS_DT_LREAL: case S7COMMPLUS_DT_LWORD: case S7COMMPLUS_DT_TIMESTAMP:
-    case S7COMMPLUS_DT_RID:
-        *pos += py_element_size(datatype);
-        return 1;
-    case S7COMMPLUS_DT_UDINT: case S7COMMPLUS_DT_AID: return py_vlq(d, n, pos, 0, &value);
-    case S7COMMPLUS_DT_DINT: return py_vlq(d, n, pos, 2, &value);
-    case S7COMMPLUS_DT_ULINT: return py_vlq(d, n, pos, 1, &value);
-    case S7COMMPLUS_DT_LINT: case S7COMMPLUS_DT_TIMESPAN: return py_vlq(d, n, pos, 3, &value);
-    case S7COMMPLUS_DT_BLOB: return py_blob(d, n, pos);
-    case S7COMMPLUS_DT_WSTRING: case S7COMMPLUS_DT_S7STRING: {
-        uint64_t length;
-        if (!py_vlq(d, n, pos, 0, &length)) return 0;
-        *pos += (size_t)length;
-        return 1;
-    }
-    case S7COMMPLUS_DT_STRUCT: {
-        uint32_t id = 0;
-        for (size_t i = 0; i < 4 && *pos + i < n; i++) id = id << 8 | d[*pos + i]; /* a short id as it is */
-        *pos += 4;
-        if ((id > 0x90000000u && id < 0x9fffffffu) || (id > 0x02000000u && id < 0x02ffffffu)) {
-            uint64_t transport, count;
-            *pos += 8;
-            if (!py_vlq(d, n, pos, 0, &transport) || !py_vlq(d, n, pos, 0, &count)) return 0;
-            if ((transport & 0x400u) && !py_vlq(d, n, pos, 0, &count)) return 0;
-            *pos += (size_t)count;
-            return 1;
-        }
-        for (;;) {
-            if (!py_vlq(d, n, pos, 0, &value)) return 0;
-            if (value == 0) return 1;
-            if (!py_value(d, n, pos, depth + 1)) return 0;
-        }
-    }
-    default: return 0;
-    }
-}
-
-/* typeinfo.parse_object from the 0xA1 at *pos; 0 when it raises. */
-static int py_object(const uint8_t *d, size_t n, size_t *pos, unsigned depth) {
-    if (depth > MAX_NESTING || *pos + 5 > n) return 0;
-    *pos += 5;
-    uint64_t value;
-    for (int i = 0; i < 3; i++) {
-        if (!py_vlq(d, n, pos, 0, &value)) return 0;
-    }
-    while (*pos < n) {
-        uint8_t tag = d[*pos];
-        if (tag == S7CP_ELEMENT_TERMINATING_OBJECT) {
-            (*pos)++;
-            return 1;
-        }
-        if (tag == S7CP_ELEMENT_ATTRIBUTE) {
-            (*pos)++;
-            if (!py_vlq(d, n, pos, 0, &value) || !py_value(d, n, pos, depth)) return 0;
-        } else if (tag == 0xab || tag == 0xac) {
-            (*pos)++;
-            size_t consumed = 0;
-            s7commplus_status status;
-            if (tag == 0xab) {
-                s7commplus_vartype *types = NULL;
-                size_t count = 0;
-                status = s7commplus_decode_vartype_list(d + *pos, n - *pos, &types, &count, &consumed);
-                free(types);
-            } else {
-                s7commplus_varname *names = NULL;
-                size_t count = 0;
-                status = s7commplus_decode_varname_list(d + *pos, n - *pos, &names, &count, &consumed);
-                free(names);
-            }
-            if (status != S7COMMPLUS_OK) return 0;
-            *pos += consumed;
-        } else if (tag == S7CP_ELEMENT_START_OF_OBJECT) {
-            if (!py_object(d, n, pos, depth + 1)) return 0;
-        } else {
-            (*pos)++;
-        }
-    }
-    return 1;
-}
-
 /* block_properties._object_attributes: the ClassId and the attributes of the object,
  * skipping the objects it holds. */
 static s7commplus_status object_attributes(const uint8_t *data, size_t size, uint32_t relation_id, uint32_t *class_id,
@@ -372,7 +178,7 @@ static s7commplus_status object_attributes(const uint8_t *data, size_t size, uin
             uint8_t flags = data[at], datatype = data[at + 1];
             if (!decodable(flags, datatype)) break; /* the rest of the object is lost: partial */
             size_t end = at;
-            if (!py_value(data, size, &end, 0) || end > size) {
+            if (!s7cp_py_value(data, size, &end, 0, NULL) || end > size) {
                 status = S7COMMPLUS_ERR_MALFORMED; /* cut short or malformed */
                 break;
             }
@@ -393,7 +199,7 @@ static s7commplus_status object_attributes(const uint8_t *data, size_t size, uin
             reader.offset = reader.offset + 4 <= size ? reader.offset + 4 : size;
         } else if (tag == S7CP_ELEMENT_START_OF_OBJECT) {
             size_t position = reader.offset;
-            if (!py_object(data, size, &position, 0)) break; /* unreadable: the rest is hidden, partial */
+            if (!s7cp_py_object(data, size, &position, 0)) break; /* unreadable: the rest is hidden, partial */
             reader.offset = position < size ? position : size;
         } else {
             reader.offset++;

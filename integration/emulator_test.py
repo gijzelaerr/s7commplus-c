@@ -813,6 +813,98 @@ def case_block_properties() -> None:
         server.stop()
 
 
+def escaped(text: str) -> str:
+    """Text as the CLI prints it: tab, newline, carriage return and backslash escaped."""
+    return text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+
+
+def case_comments() -> None:
+    """comments prints what the Python client's get_comments returns: a DB's own comments,
+    those of the UDT a member is typed with and of the FB an instance DB is declared of,
+    and a process area's tag comments; find falls back from an element to its array."""
+    import s7commplus
+
+    dictionaries = str(Path(s7commplus.__file__).parent / "zlib_dicts")
+    interface, line_comments, tags, tag_comments = 0x66052B13, 0x3C55436A, 0xCE9B821B, 0xE2729EA1
+    motor = (
+        '<Part Kind="DataTypeSource" Block="Motor"><Payload><Root>'
+        '<Member ID="51" Name="speed" RID="0x02000008" /><Member ID="52" Name="current" RID="0x02000008" />'
+        "</Root></Payload></Part>"
+    )
+    pump = (
+        '<Part Kind="BlockSource" Block="Pump"><Payload><Root><Member ID="5" Name="Static" SubPartIndex="0" /></Root>'
+        '</Payload><SubParts><Part Kind="StaticSection"><Payload><Member>'
+        '<Member ID="51" Name="running" RID="0x02000001" /></Member></Payload></Part></SubParts></Part>'
+    )
+
+    def comment(path: str, **texts: str) -> str:
+        entries = "".join(f'<DictEntry Language="{language.replace("_", "-")}">{text}</DictEntry>' for language, text in texts.items())
+        return f'<Comment Path="{path}">{entries}</Comment>'
+
+    def comments(*items: str) -> str:
+        return f'<InterfaceLineComments><Part Kind="Comments">{"".join(items)}</Part></InterfaceLineComments>'
+
+    server = make_server()
+    server.register_raw_db(1, bytearray(16)).name = "Tank"
+    server.register_raw_db(2, bytearray(16)).name = "PumpData"
+    server.register_program_object(0x8A120001, Ids.FB_CLASS_RID, "Pump", number=1)
+    server.register_program_object(0x89FD0001, Ids.UDT_CLASS_RID, "Motor")
+    tank = (
+        '<BlockInterface><Part Kind="DBSource" Block="Tank"><Payload><Root>'
+        '<Member ID="51" Name="level" RID="0x02000005" />'
+        "<Member ID=\"52\" Name=\"motor\" RID=\"0x91000001\" Type='\"Motor\"' />"
+        '<Member ID="53" Name="limits" RID="0x02010005" Type="Array[0..2] of Int" />'
+        "</Root></Payload></Part></BlockInterface>"
+    )
+    server.add_explore_document(0x8A0E0001, Ids.DATA_INTERFACE_INTERFACE_DESCRIPTION, interface, tank)
+    server.add_explore_document(
+        0x8A0E0001,
+        Ids.DATA_INTERFACE_LINE_COMMENTS,
+        line_comments,
+        comments(comment("51", en_US="Tank level", de_DE="F\u00fcllstand"), comment("53", en_US="Limits\tlow"),
+                 comment("52:51", en_US="Plant motor speed")),
+    )  # fmt: skip
+    pump_values = f'<BlockInterface><Part Kind="Values" Block="PumpData"><SubParts>{pump}</SubParts></Part></BlockInterface>'
+    server.add_explore_document(0x8A0E0002, Ids.DATA_INTERFACE_INTERFACE_DESCRIPTION, interface, pump_values)
+    server.add_explore_document(0x8A120001, Ids.DATA_INTERFACE_INTERFACE_DESCRIPTION, interface, f"<BlockInterface>{pump}</BlockInterface>")
+    server.add_explore_document(0x8A120001, Ids.DATA_INTERFACE_LINE_COMMENTS, line_comments, comments(comment("51", en_US="Pump running")))
+    server.add_explore_document(0x89FD0001, Ids.DATA_INTERFACE_INTERFACE_DESCRIPTION, interface, f"<BlockInterface>{motor}</BlockInterface>")
+    server.add_explore_document(
+        0x89FD0001, Ids.DATA_INTERFACE_LINE_COMMENTS, line_comments,
+        comments(comment("51", en_US="Motor speed", de_DE="Drehzahl"), comment("52", en_US="Motor current")),
+    )  # fmt: skip
+    server.add_explore_document(
+        Ids.NATIVE_THE_I_AREA_RID, Ids.DATA_INTERFACE_INTERFACE_DESCRIPTION, tags,
+        '<IdentContainer><Ident Name="Start" LID="7" /><Ident Name="Drive" LID="9"><UserDataType>Motor</UserDataType></Ident></IdentContainer>',
+    )  # fmt: skip
+    server.add_explore_document(
+        Ids.NATIVE_THE_I_AREA_RID, Ids.DATA_INTERFACE_LINE_COMMENTS, tag_comments,
+        '<CommentDictionary><TagLineComments><Comment RefID="7"><DictEntry Language="en-US">Start button</DictEntry>'
+        "</Comment></TagLineComments></CommentDictionary>",
+    )  # fmt: skip
+    server.start(host="127.0.0.1", port=0)
+    try:
+        queries = ["Tank.limits[2]", "Tank.motor.speed", "PumpData.running", "IArea.Drive.current", "Tank.nothing"]
+        with Client() as client:
+            client.connect("127.0.0.1", port=server.port)
+            expected = client.get_comments()
+        want = [f"{escaped(name)}\t{escaped(language)}\t{escaped(text)}" for name in expected for language, text in expected._entries[name].items()]
+        base = [CLI, "--zlib-dicts", dictionaries, "127.0.0.1", str(server.port), "comments"]
+        result = subprocess.run(base, capture_output=True, timeout=TIMEOUT)
+        assert result.returncode == 0, result.stderr
+        got = result.stdout.decode("utf-8").replace("\r\n", "\n").splitlines()
+        assert got == want, (got, want)
+        assert len(expected) >= 8 and expected["IArea.Start"] == "Start button", dict(expected)
+        result = subprocess.run(base + queries, capture_output=True, timeout=TIMEOUT)
+        assert result.returncode == 0, result.stderr
+        got = result.stdout.decode("utf-8").replace("\r\n", "\n").splitlines()
+        want = [f"{name}\t{escaped(expected.find(name) or '-')}" for name in queries]
+        assert got == want, (got, want)
+        assert got[0] == "Tank.limits[2]\tLimits\\tlow" and got[-1] == "Tank.nothing\t-", got
+    finally:
+        server.stop()
+
+
 # The SessionKey emulator's challenge and the key2 the CLI uses instead of a random one.
 CHALLENGE = bytes(range(20))
 KEY2 = bytes(range(100, 124))
@@ -957,6 +1049,7 @@ def main() -> int:
         ("program change", case_program_changed),
         ("explore_xml", case_explore_xml),
         ("block properties", case_block_properties),
+        ("comments", case_comments),
     ]
     if tls_available():
         cases.append(("V2 over TLS", case_v2_tls))
