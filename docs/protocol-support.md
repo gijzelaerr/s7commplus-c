@@ -29,7 +29,7 @@ this library with it.
 | Tag reads and writes by name, raw and typed, with a tag catalog | supported (structs and arrays: by their leaves) |
 | Program-change check of the tag catalog (`refresh_caches_if_program_changed`) | supported |
 | CPU state, RUN/STOP, PLC clock, identification (I&M0-3, module name) | supported |
-| Device info | not yet |
+| Device info (order number, firmware, module name, family) and session info (OMS versions, roles) | supported |
 | Reconnect, resubscribe, automatic reconnect of reads | supported |
 | Block properties, `explore_xml`, TIA comments | not yet |
 | Subscription callbacks | not yet (poll with `receive_notification`) |

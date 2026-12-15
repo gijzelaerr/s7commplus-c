@@ -29,6 +29,13 @@ int main() {
     } catch (const s7commplus::Error& error) {
         CHECK(error.status() == S7COMMPLUS_ERR_ARGUMENT);
     }
+    // Device strings, and the session attributes of an unconnected client.
+    auto device = s7commplus::parse_device_string("1;6ES7 215-1AG40-0XB0 ;V4.2");
+    CHECK(device && device->order_number == "6ES7 215-1AG40-0XB0" && device->firmware == "V4.2");
+    CHECK(device && device->name == std::optional<std::string>("CPU 1215C DC/DC/DC") && device->family == std::optional<std::string>("s7-1200"));
+    CHECK(!s7commplus::parse_device_string("no fields"));
+    CHECK(!client.device_info() && !client.session_oms_version() && !client.server_session_role());
+    CHECK(!client.server_session_roles() && !client.secured_session());
     // Reconnecting needs an earlier connect.
     try {
         client.reconnect();

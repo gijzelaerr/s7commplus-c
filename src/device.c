@@ -170,3 +170,119 @@ s7commplus_status s7cp_parse_im_record(uint32_t address, const uint8_t *record, 
     }
     return S7COMMPLUS_OK;
 }
+
+/* --- Device names (s7commplus devices.py) --- */
+
+#include "devices_table.h"
+
+static int is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+/* The text in [start, end) without surrounding white space. */
+static void trim(const char **start, const char **end) {
+    while (*start < *end && is_space(**start)) (*start)++;
+    while (*end > *start && is_space((*end)[-1])) (*end)--;
+}
+
+static const char *lookup_name(const char *key, size_t size) {
+    size_t low = 0, high = sizeof DEVICE_NAMES / sizeof DEVICE_NAMES[0];
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        const char *entry = DEVICE_NAMES[middle].order_number;
+        int order = strncmp(entry, key, size);
+        if (order == 0 && entry[size] != '\0') order = 1;
+        if (order == 0) return DEVICE_NAMES[middle].name;
+        if (order < 0) low = middle + 1;
+        else high = middle;
+    }
+    return NULL;
+}
+
+const char *s7commplus_device_name(const char *order_number) {
+    if (order_number == NULL) return NULL;
+    const char *start = order_number, *end = order_number + strlen(order_number);
+    trim(&start, &end);
+    const char *first = memchr(start, ';', (size_t)(end - start));
+    if (first != NULL) {
+        /* The middle field of a PAOM string ("1;6ES7 215-1AG40-0XB0;V4.2"). */
+        start = first + 1;
+        const char *second = memchr(start, ';', (size_t)(end - start));
+        if (second != NULL) end = second;
+        trim(&start, &end);
+    }
+    return lookup_name(start, (size_t)(end - start));
+}
+
+static int is_word(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+static int digits(const char *text, size_t at, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        if (text[at + i] < '0' || text[at + i] > '9') return 0;
+    }
+    return 1;
+}
+
+/* \b1\d{3}SP|\b15\d\dS\b: an SP controller ("1512SP") or a software one ("1505S"). */
+static int is_sp_or_software(const char *name) {
+    size_t size = strlen(name);
+    for (size_t i = 0; i < size; i++) {
+        if (i > 0 && is_word(name[i - 1])) continue;
+        if (i + 6 <= size && name[i] == '1' && digits(name, i + 1, 3) && name[i + 4] == 'S' && name[i + 5] == 'P') {
+            return 1;
+        }
+        if (i + 5 <= size && name[i] == '1' && name[i + 1] == '5' && digits(name, i + 2, 2) && name[i + 4] == 'S' &&
+            (i + 5 == size || !is_word(name[i + 5]))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+const char *s7commplus_device_family(const char *order_number) {
+    const char *name = s7commplus_device_name(order_number);
+    if (name == NULL) return NULL;
+    char upper[128];
+    size_t size = strlen(name);
+    if (size >= sizeof upper) size = sizeof upper - 1;
+    for (size_t i = 0; i < size; i++) upper[i] = (name[i] >= 'a' && name[i] <= 'z') ? (char)(name[i] - 32) : name[i];
+    upper[size] = '\0';
+    if (strstr(upper, "ET200") != NULL) return "et200";
+    if (strstr(upper, "SIM") != NULL) return "plcsim";
+    if (is_sp_or_software(upper)) return "s7-1500-sp";
+    if (strstr(upper, "CPU 15") != NULL) return "s7-1500";
+    if (strstr(upper, "CPU 12") != NULL) return "s7-1200";
+    return NULL;
+}
+
+static s7commplus_status copy_field(char *out, size_t capacity, const char *start, const char *end) {
+    size_t size = (size_t)(end - start);
+    if (size >= capacity) return S7COMMPLUS_ERR_RANGE;
+    memcpy(out, start, size);
+    out[size] = '\0';
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_parse_device_string(const char *device_string, s7commplus_device_info *info) {
+    if (device_string == NULL || info == NULL) return S7COMMPLUS_ERR_ARGUMENT;
+    memset(info, 0, sizeof *info);
+    /* <series>;<order number>;...;<firmware>, the fields padded with spaces at times. */
+    const char *first = strchr(device_string, ';');
+    if (first == NULL) return S7COMMPLUS_ERR_MALFORMED;
+    const char *second = strchr(first + 1, ';');
+    if (second == NULL) return S7COMMPLUS_ERR_MALFORMED;
+    const char *last = strrchr(device_string, ';');
+    const char *start = first + 1, *end = second;
+    trim(&start, &end);
+    if (start == end) return S7COMMPLUS_ERR_MALFORMED;
+    S7CP_TRY(copy_field(info->order_number, sizeof info->order_number, start, end));
+    start = last + 1;
+    end = device_string + strlen(device_string);
+    trim(&start, &end);
+    S7CP_TRY(copy_field(info->firmware, sizeof info->firmware, start, end));
+    info->name = s7commplus_device_name(info->order_number);
+    info->family = s7commplus_device_family(info->order_number);
+    return S7COMMPLUS_OK;
+}

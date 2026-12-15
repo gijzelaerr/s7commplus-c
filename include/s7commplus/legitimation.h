@@ -49,6 +49,14 @@ s7commplus_legitimation_mode s7commplus_decide_legitimation_mode(const char *dev
  * the first place one can be read. Returns 1 and sets *text and *size, or returns 0. */
 int s7commplus_session_version_string(const uint8_t *raw, size_t size, const uint8_t **text, size_t *text_size);
 
+/** (SystemOMS, ProjectOMS) of a raw typed ServerSessionVersion, read by walking its struct
+ * elements (elements 315 and 316, UDInts). SystemOMS is the OMS session version (64..448,
+ * V1..V7); ProjectOMS that of the loaded project, where 0 means none is loaded. Returns 0 when
+ * there is no SystemOMS (as in the bare UDInt older PLCs send); *has_project_oms is 0 when
+ * element 316 is absent. */
+int s7commplus_session_oms_version(const uint8_t *raw, size_t size, uint32_t *system_oms, uint32_t *project_oms,
+                                   int *has_project_oms);
+
 /** s7commplus_decide_legitimation_mode of the device string of a ServerSessionVersion. */
 s7commplus_legitimation_mode s7commplus_session_version_legitimation_mode(const uint8_t *raw, size_t size);
 

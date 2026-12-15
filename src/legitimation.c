@@ -168,6 +168,47 @@ int s7commplus_session_version_string(const uint8_t *raw, size_t size, const uin
     return 0;
 }
 
+int s7commplus_session_oms_version(const uint8_t *raw, size_t size, uint32_t *system_oms, uint32_t *project_oms,
+                                   int *has_project_oms) {
+    int has_system = 0;
+    *has_project_oms = 0;
+    *system_oms = 0;
+    *project_oms = 0;
+    if (raw == NULL || size < 2 || raw[1] != S7COMMPLUS_DT_STRUCT) return 0;
+    size_t at = 6; /* flags, datatype and the 4-byte struct id */
+    while (at < size) {
+        uint32_t key, value;
+        size_t consumed;
+        if (s7commplus_vlq_decode_u32(raw + at, size - at, &key, &consumed) != S7COMMPLUS_OK) break;
+        at += consumed;
+        if (key == 0 || at + 2 > size) break; /* the terminator, or cut off */
+        uint8_t flags = raw[at], datatype = raw[at + 1];
+        at += 2;
+        if (flags & 0x10) break;
+        if (datatype == S7COMMPLUS_DT_UDINT) {
+            if (s7commplus_vlq_decode_u32(raw + at, size - at, &value, &consumed) != S7COMMPLUS_OK) break;
+            at += consumed;
+            if (key == 315) {
+                *system_oms = value;
+                has_system = 1;
+            } else if (key == 316) {
+                *project_oms = value;
+                *has_project_oms = 1;
+            }
+        } else if (datatype == S7COMMPLUS_DT_WSTRING || datatype == S7COMMPLUS_DT_BLOB ||
+                   datatype == S7COMMPLUS_DT_S7STRING) {
+            if (s7commplus_vlq_decode_u32(raw + at, size - at, &value, &consumed) != S7COMMPLUS_OK) break;
+            at += consumed;
+            if (value > size - at) break;
+            at += value;
+        } else {
+            break; /* an element the walk cannot size: stop rather than guess */
+        }
+    }
+    if (!has_system) *has_project_oms = 0, *project_oms = 0;
+    return has_system;
+}
+
 s7commplus_legitimation_mode s7commplus_session_version_legitimation_mode(const uint8_t *raw, size_t size) {
     const uint8_t *text;
     size_t text_size;

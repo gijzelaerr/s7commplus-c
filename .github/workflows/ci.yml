@@ -69,6 +69,9 @@ jobs:
       - name: The SessionKey known answers still match s7commplus
         if: runner.os == 'Linux'
         run: python integration/session_key_vectors.py --check
+      - name: Device table matches the Python client's
+        if: runner.os == 'Linux'
+        run: python integration/devices_table.py --check
       - name: The C client and the C++ wrapper against the emulator
         run: |
           cli=$(find build -type f \( -name s7commplus-cli -o -name s7commplus-cli.exe \) | head -1)

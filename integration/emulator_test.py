@@ -168,12 +168,23 @@ def case_v1() -> None:
     try:
         check_reads_and_writes(server.port, server)
         check_cpu(server.port, server)
+        check_session_info(server.port, "- - - -", "- -")
         if EXAMPLE:
             run_example(server.port)
         # TLS against a plain V1 emulator fails cleanly.
         run(server.port, "info", tls=["--tls", "--timeout", "2000"], expect=1)
     finally:
         server.stop()
+
+
+def check_session_info(port: int, device: str, oms: str, tls: list[str] | None = None) -> None:
+    """The device string's fields and the session attributes. The emulator sends no Role (299)
+    and its per-connection session id as Roles (305), so only the latter's presence is checked."""
+    assert run(port, "device", tls=tls) == device.split(), run(port, "device", tls=tls)
+    info = run(port, "session-info", tls=tls)
+    assert info[:3] == ["oms", *oms.split()], info
+    assert info[3:5] == ["role", "-"] and info[5] == "roles" and info[6].startswith("0x"), info
+    assert info[7:] == ["secured", "no"], info
 
 
 def python_identification(port: int, tls: bool = False, ca: str | None = None) -> dict[str, str]:
@@ -772,6 +783,7 @@ def case_session_key() -> None:
             try:
                 info = run(server.port, "info", tls=KEY2_FLAGS)
                 assert info[-2:] == ["session-key", fingerprint], (label, info)
+                check_session_info(server.port, "6ES7 215-1AG40-0XB0 V4.2 CPU 1215C DC/DC/DC s7-1200", "1 -", KEY2_FLAGS)
                 check_reads_and_writes(server.port, server, tls=KEY2_FLAGS)
                 check_cpu(server.port, server, tls=KEY2_FLAGS)
                 assert run(server.port, "read", "1", "2", "4", tls=KEY2_FLAGS, password="secret") == ["02030405"]

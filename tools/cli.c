@@ -12,6 +12,9 @@
  *   info                                   protocol version, session id, TLS, device,
  *                                          protection level, session key ("-" without)
  *   renew                                  renew the V1 SessionKey now; prints "renewed"
+ *   device                                 ORDER<TAB>FIRMWARE<TAB>NAME<TAB>FAMILY ("-" when unknown)
+ *   session-info                           "oms SYSTEM PROJECT", "role 0x...", "roles 0x...",
+ *                                          "secured yes|no" ("-" where the PLC sent none)
  *   program-changed                        browse again if the PLC program changed: "changed"
  *                                          or "unchanged"
  *   reconnect                              a new session with the same options; prints
@@ -326,6 +329,34 @@ static int run(s7commplus_client *client, int argc, char **argv) {
                s7commplus_client_protocol_version(client), s7commplus_client_session_id(client),
                s7commplus_client_tls_active(client) ? "yes" : "no", s7commplus_client_device_string(client),
                s7commplus_client_protection_level(client), key != NULL ? key : "-");
+        return 0;
+    }
+    if (strcmp(command, "device") == 0 && argc == 1) {
+        s7commplus_device_info d;
+        status = s7commplus_client_device_info(client, &d);
+        if (status == S7COMMPLUS_ERR_MALFORMED) {
+            puts("-\t-\t-\t-"); /* the PLC sent no device string */
+            return 0;
+        }
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        printf("%s\t%s\t%s\t%s\n", d.order_number, d.firmware, d.name ? d.name : "-", d.family ? d.family : "-");
+        return 0;
+    }
+    if (strcmp(command, "session-info") == 0 && argc == 1) {
+        uint32_t system_oms, project_oms, role, roles;
+        int has_project;
+        if (s7commplus_client_session_oms_version(client, &system_oms, &project_oms, &has_project)) {
+            printf("oms %lu ", (unsigned long)system_oms);
+            if (has_project) printf("%lu\n", (unsigned long)project_oms);
+            else puts("-");
+        } else {
+            puts("oms - -");
+        }
+        if (s7commplus_client_server_session_role(client, &role)) printf("role 0x%08lx\n", (unsigned long)role);
+        else puts("role -");
+        if (s7commplus_client_server_session_roles(client, &roles)) printf("roles 0x%08lx\n", (unsigned long)roles);
+        else puts("roles -");
+        printf("secured %s\n", s7commplus_client_secured_session(client) ? "yes" : "no");
         return 0;
     }
     if (strcmp(command, "program-changed") == 0 && argc == 1) {

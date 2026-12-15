@@ -7,7 +7,9 @@
 #include <string.h>
 
 #include "buffer.h"
+#include "data/device_answers.h"
 #include "device.h"
+#include "s7commplus/legitimation.h"
 
 static int failures = 0;
 
@@ -141,7 +143,59 @@ static void test_identification(void) {
     CHECK(s7cp_parse_im_record(S7CP_ID_IM0_DATA, data, size, &id) == S7COMMPLUS_ERR_PROTOCOL);
 }
 
+static int same_text(const char *a, const char *b) {
+    return (a == NULL && b == NULL) || (a != NULL && b != NULL && strcmp(a, b) == 0);
+}
+
+/* Names and families of every table entry, and device strings, as s7commplus devices.py gives them. */
+static void test_device_names(void) {
+    for (size_t i = 0; i < sizeof DEVICE_ANSWERS / sizeof DEVICE_ANSWERS[0]; i++) {
+        const char *order = DEVICE_ANSWERS[i].order_number;
+        if (!same_text(s7commplus_device_name(order), DEVICE_ANSWERS[i].name) ||
+            !same_text(s7commplus_device_family(order), DEVICE_ANSWERS[i].family)) {
+            fprintf(stderr, "device %s: name or family differs\n", order);
+            failures++;
+        }
+    }
+    for (size_t i = 0; i < sizeof DEVICE_STRINGS / sizeof DEVICE_STRINGS[0]; i++) {
+        s7commplus_device_info info;
+        s7commplus_status status = s7commplus_parse_device_string(DEVICE_STRINGS[i].device_string, &info);
+        if (DEVICE_STRINGS[i].order_number == NULL) {
+            CHECK(status == S7COMMPLUS_ERR_MALFORMED);
+            continue;
+        }
+        CHECK(status == S7COMMPLUS_OK);
+        CHECK(strcmp(info.order_number, DEVICE_STRINGS[i].order_number) == 0);
+        CHECK(strcmp(info.firmware, DEVICE_STRINGS[i].firmware) == 0);
+        CHECK(same_text(info.name, DEVICE_STRINGS[i].name) && same_text(info.family, DEVICE_STRINGS[i].family));
+    }
+    CHECK(s7commplus_device_name(NULL) == NULL);
+    CHECK(s7commplus_parse_device_string(NULL, NULL) == S7COMMPLUS_ERR_ARGUMENT);
+}
+
+/* The OMS versions past the device string (the Rust port's session.rs vector). */
+static void test_oms_version(void) {
+    static const uint8_t raw[] = {0x00, 0x17, 0, 0, 0, 1, 0x82, 0x3f, 0x00, 0x15, 3, 'a', ';', 'b',
+                                  0x82, 0x3b, 0x00, 0x04, 0x82, 0x40, 0x82, 0x3c, 0x00, 0x04, 0x00, 0x00};
+    uint32_t system_oms, project_oms;
+    int has_project;
+    CHECK(s7commplus_session_oms_version(raw, sizeof raw, &system_oms, &project_oms, &has_project) == 1);
+    CHECK(system_oms == 320 && has_project && project_oms == 0);
+    /* Without element 316: no ProjectOMS, which is not the same as 0. */
+    CHECK(s7commplus_session_oms_version(raw, sizeof raw - 6, &system_oms, &project_oms, &has_project) == 1);
+    CHECK(system_oms == 320 && !has_project);
+    /* A bare UDInt, and a struct cut before 315. */
+    static const uint8_t bare[] = {0x00, 0x04, 0x05};
+    CHECK(s7commplus_session_oms_version(bare, sizeof bare, &system_oms, &project_oms, &has_project) == 0);
+    CHECK(s7commplus_session_oms_version(raw, 10, &system_oms, &project_oms, &has_project) == 0);
+    /* An element the walk cannot size stops it. */
+    static const uint8_t stopped[] = {0x00, 0x17, 0, 0, 0, 1, 0x82, 0x3e, 0x00, 0x01, 0x01, 0x82, 0x3b, 0x00, 0x04, 0x05, 0x00};
+    CHECK(s7commplus_session_oms_version(stopped, sizeof stopped, &system_oms, &project_oms, &has_project) == 0);
+}
+
 int main(void) {
+    test_device_names();
+    test_oms_version();
     test_requests();
     test_cpu_state();
     test_variable_reply();
