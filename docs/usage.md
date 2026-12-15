@@ -61,6 +61,8 @@ V1 SessionKey sessions renew their key every 25 minutes by default
 (`session_key_renewal_ms`; a negative value turns it off), or on demand with
 `s7commplus_client_renew_session_key()`. When a PLC names only its key family, the client
 tries the family's known public keys; `session_key_fingerprint` picks one explicitly.
+S7-PLCSIM Advanced (key family 03) gets the same handshake with its P-256 keys, but no
+renewal: it resets the connection on a new key.
 
 ## Reading and writing
 

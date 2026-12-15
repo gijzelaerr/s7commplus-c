@@ -1,6 +1,7 @@
 /* Internal: the cryptography of the V1 SessionKey handshake with real S7-1200 and S7-1500
  * controllers (key families 01 and 00): the 180-byte SecurityKey blob, the session key
- * and the 248-byte answer to the V1 password legitimation challenge.
+ * and the 248-byte answer to the V1 password legitimation challenge; and S7-PLCSIM's
+ * family 03 (src/plcsim.c), with its 216-byte blob and 284-byte answer.
  *
  * Ported from s7commplus v1_session_key/ (handshake.py, key_derivation.py, utils.py,
  * blob_metadata.py, legitimation.py, keys.py and real_plc/), which port bonk-dev/HarpoS7
@@ -20,6 +21,11 @@
 
 #define S7CP_SESSION_KEY_SIZE 24
 #define S7CP_PUBLIC_KEY_SIZE 40
+#define S7CP_PUBLIC_KEY_MAX_SIZE 64 /* PLCSIM's P-256 points */
+#define S7CP_PLCSIM_PUBLIC_KEY_SIZE 64
+#define S7CP_PLCSIM_SEED_SIZE 96
+#define S7CP_PLCSIM_BLOB_SIZE 216
+#define S7CP_PLCSIM_LEGITIMATION_BLOB_SIZE 284
 #define S7CP_SECURITY_KEY_BLOB_SIZE 180
 #define S7CP_LEGITIMATION_BLOB_SIZE 248
 
@@ -43,8 +49,10 @@ s7commplus_status s7cp_random(uint8_t *out, size_t size);
 
 /* Parse "FF:HHHHHHHHHHHHHHHH": the family and the canonical upper-case form (20 bytes). */
 int s7cp_parse_key_fingerprint(const char *text, int *family, char canonical[20]);
-/* The bundled 40-byte public key of a fingerprint, or NULL. */
+/* The bundled public key of a fingerprint (40 bytes, 64 for family 03), or NULL. */
 const uint8_t *s7cp_public_key(const char *fingerprint);
+/* The size of a family's public keys: 64 for PLCSIM (family 03), else 40. */
+size_t s7cp_public_key_size(int family);
 /* The bundled fingerprints of a family, in a fixed order; returns how many there are. */
 size_t s7cp_family_fingerprints(int family, const char **out, size_t capacity);
 
@@ -73,5 +81,38 @@ s7commplus_status s7cp_build_legitimation_blob(int family, const uint8_t public_
                                                size_t challenge_size, const uint8_t session_key[24],
                                                const char *password, const s7cp_legitimation_draws *draws,
                                                uint8_t blob[S7CP_LEGITIMATION_BLOB_SIZE]);
+
+/* --- S7-PLCSIM (key family 03), src/plcsim.c --- */
+
+/* The random draws of a PLCSIM blob, in s7commplus's order: key1, key2, iv, scalar. */
+typedef struct s7cp_plcsim_draws {
+    uint8_t key1[24];   /* the client's half of the session key; sealed into the blob */
+    uint8_t key2[24];   /* derives the challenge key that the seed carries */
+    uint8_t iv[16];     /* the AES-GCM IV */
+    uint8_t scalar[32]; /* the ephemeral P-256 scalar, big-endian, in 1..order-1 */
+} s7cp_plcsim_draws;
+
+typedef struct s7cp_plcsim_legitimation_draws {
+    uint8_t scalar[32];
+    uint8_t iv[16];
+} s7cp_plcsim_legitimation_draws;
+
+/* Whether 32 big-endian bytes are a P-256 scalar in 1..order-1. */
+int s7cp_p256_valid_scalar(const uint8_t scalar[32]);
+/* scalar * point (the generator for NULL), both as big-endian x || y. ARGUMENT for a point
+ * that is not on the curve, PROTOCOL for the point at infinity. */
+s7commplus_status s7cp_p256_multiply(const uint8_t scalar[32], const uint8_t *point, uint8_t out[64]);
+/* SHA-256 of the 24 key bytes and 01 02 .. 0F 00, cut to 16 bytes. */
+void s7cp_plcsim_challenge_key(const uint8_t key[24], uint8_t out[16]);
+/* The 216-byte SecurityKey blob and the session key. ARGUMENT for a public key that is not
+ * on the curve, an invalid scalar or a short challenge. */
+s7commplus_status s7cp_build_plcsim_blob(const uint8_t public_key[64], const uint8_t *challenge, size_t challenge_size,
+                                         const s7cp_plcsim_draws *draws, uint8_t blob[S7CP_PLCSIM_BLOB_SIZE],
+                                         uint8_t session_key[S7CP_SESSION_KEY_SIZE]);
+/* The 284-byte answer to a PLCSIM password legitimation challenge (at least 20 bytes). */
+s7commplus_status s7cp_build_plcsim_legitimation_blob(const uint8_t public_key[64], const uint8_t *challenge,
+                                                      size_t challenge_size, const uint8_t session_key[24],
+                                                      const char *password, const s7cp_plcsim_legitimation_draws *draws,
+                                                      uint8_t blob[S7CP_PLCSIM_LEGITIMATION_BLOB_SIZE]);
 
 #endif

@@ -17,9 +17,15 @@
 #define S7CP_ID_SESSION_SETUP_SECURITY_KEY 1830u
 #define S7CP_ID_SESSION_ACTIVATION 323u
 
-/* The typed SecurityKey struct (1800) that carries the blob. */
-void s7cp_encode_security_key(s7cp_buf *out, int family, const uint8_t public_key[40], const uint8_t session_key[24],
+/* The typed SecurityKey struct (1800) that carries the blob; the public key is 40 bytes,
+ * 64 for PLCSIM (only its first 24 enter the key id). */
+void s7cp_encode_security_key(s7cp_buf *out, int family, const uint8_t *public_key, const uint8_t session_key[24],
                               const uint8_t *blob, size_t blob_size);
+/* Append the ServerSessionVersion a PLCSIM session echoes in its setup: elements 315-318
+ * rewritten to the values an S7-1500 sends (s7commplus _patch_plcsim_server_session_version).
+ * Only whole elements found by walking the struct are rewritten; the bytes from the first
+ * element the walk cannot size are copied as they are. */
+void s7cp_append_plcsim_session_version(s7cp_buf *out, const uint8_t *raw, size_t size);
 /* The session setup payload that writes the SecurityKey (1830) and echoes the
  * ServerSessionVersion (306). */
 void s7cp_encode_keyed_session_setup(s7cp_buf *out, uint32_t session_id, const uint8_t *session_version,
