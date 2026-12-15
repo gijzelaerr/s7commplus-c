@@ -6,6 +6,7 @@
 #include "s7commplus/legitimation.h"
 #include "s7commplus/pvalue.h"
 #include "s7commplus/status.h"
+#include "s7commplus/typeinfo.h"
 #include "s7commplus/vlq.h"
 
 #endif

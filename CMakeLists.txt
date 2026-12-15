@@ -20,8 +20,10 @@ add_library(s7commplus
   src/legitimation.c
   src/pvalue.c
   src/status.c
+  src/text.c
   src/tls_openssl.c
   src/transport.c
+  src/typeinfo.c
   src/vlq.c)
 target_include_directories(s7commplus PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_options(s7commplus PRIVATE ${S7COMMPLUS_C_WARNINGS})
@@ -84,6 +86,10 @@ if(PROJECT_IS_TOP_LEVEL)
   target_link_libraries(test_legitimation PRIVATE s7commplus)
   target_include_directories(test_legitimation PRIVATE src)
   add_test(NAME legitimation COMMAND test_legitimation)
+  add_executable(test_typeinfo tests/test_typeinfo.c)
+  target_link_libraries(test_typeinfo PRIVATE s7commplus)
+  target_include_directories(test_typeinfo PRIVATE src tests)
+  add_test(NAME typeinfo COMMAND test_typeinfo)
   if(S7COMMPLUS_CXX)
     add_executable(test_vlq_cpp tests/test_vlq_cpp.cpp)
     target_link_libraries(test_vlq_cpp PRIVATE s7commplus_cpp)

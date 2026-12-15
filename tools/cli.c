@@ -22,6 +22,13 @@
  *   write-symbolic AREA LID,LID,... TYPE VALUE   TYPE: a datatype number; VALUE: an integer
  *                                          (bits for REAL and LREAL)
  *   explore ID [ATTR,ATTR,...]             hex of the reply payload
+ *   objects                                one line per program object: RID, class id,
+ *                                          block number (or -) and name, tab-separated
+ *   datablocks                             the same for the data blocks
+ *   browse                                 one line per tag, tab-separated: name, access
+ *                                          sequence, datatype, optimized byte and bit,
+ *                                          standard byte and bit, symbol CRC, string
+ *                                          length, array dimensions (LOWER:COUNT,...)
  *
  * Exit status: 0 on success, 1 on a failure, 2 on a usage error. */
 #include <stdio.h>
@@ -109,6 +116,45 @@ static int run(s7commplus_client *client, int argc, char **argv) {
                s7commplus_client_protocol_version(client), s7commplus_client_session_id(client),
                s7commplus_client_tls_active(client) ? "yes" : "no", s7commplus_client_device_string(client),
                s7commplus_client_protection_level(client));
+        return 0;
+    }
+    if ((strcmp(command, "objects") == 0 || strcmp(command, "datablocks") == 0) && argc == 1) {
+        s7commplus_program_object *objects;
+        size_t count;
+        status = command[0] == 'o' ? s7commplus_program_objects(client, &objects, &count)
+                                   : s7commplus_list_datablocks(client, &objects, &count);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        for (size_t i = 0; i < count; i++) {
+            printf("%08x\t%u\t", objects[i].rid, objects[i].class_id);
+            if (objects[i].has_block_number || s7commplus_program_object_is_datablock(&objects[i])) {
+                printf("%u", s7commplus_program_object_number(&objects[i]));
+            } else {
+                putchar('-');
+            }
+            printf("\t%s\n", objects[i].name);
+        }
+        s7commplus_program_objects_free(objects, count);
+        return 0;
+    }
+    if (strcmp(command, "browse") == 0 && argc == 1) {
+        s7commplus_variable *variables;
+        size_t count;
+        status = s7commplus_browse(client, &variables, &count);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        for (size_t i = 0; i < count; i++) {
+            const s7commplus_variable *v = &variables[i];
+            const char *type = s7commplus_softdatatype_name(v->softdatatype);
+            printf("%s\t%s\t", v->name, v->access_sequence);
+            if (type != NULL) fputs(type, stdout);
+            else printf("%u", v->softdatatype);
+            printf("\t%llu\t%u\t%llu\t%u\t%u\t%u\t", (unsigned long long)v->opt_address, v->opt_bitoffset,
+                   (unsigned long long)v->nonopt_address, v->nonopt_bitoffset, v->symbol_crc, v->string_length);
+            for (size_t d = 0; d < v->dimension_count; d++) {
+                printf("%s%d:%u", d ? "," : "", (int)v->dimensions[d].lower_bound, v->dimensions[d].count);
+            }
+            putchar('\n');
+        }
+        s7commplus_variables_free(variables, count);
         return 0;
     }
     if (strcmp(command, "authenticate") == 0 && argc <= 2) {

@@ -1,15 +1,22 @@
 name: CI
 
 on:
+  # Pull requests run on pull_request only: a push trigger on every branch would run each
+  # change twice, and macOS runners are scarce.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 env:
-  # The gijzelaerr/s7commplus commit whose emulator the integration tests run against.
+  # The gijzelaerr/s7commplus-python commit whose emulator the integration tests run against.
   S7COMMPLUS_EMULATOR_PIN: 417562bae54fa0d720e7b9d81e854b4dd0de1986
 
 jobs:
@@ -55,11 +62,14 @@ jobs:
             python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" "$oracle"
           done
       - name: Install the s7commplus emulator
-        run: python -m pip install "s7commplus @ git+https://github.com/gijzelaerr/s7commplus@${S7COMMPLUS_EMULATOR_PIN}"
-      - name: The C client and the C++ wrapper against the emulator (V1, and V2 over TLS)
+        run: |
+          git clone --quiet https://github.com/gijzelaerr/s7commplus-python .s7commplus
+          git -C .s7commplus checkout --quiet "$S7COMMPLUS_EMULATOR_PIN"
+          python -m pip install ./.s7commplus
+      - name: The C client and the C++ wrapper against the emulator
         run: |
           cli=$(find build -type f \( -name s7commplus-cli -o -name s7commplus-cli.exe \) | head -1)
           example=$(find build -type f \( -name s7commplus-example-cpp -o -name s7commplus-example-cpp.exe \) | head -1)
-          python integration/emulator_test.py "$cli" "$example"
+          python integration/emulator_test.py --fixtures .s7commplus/tests/fixtures "$cli" "$example"
           minimal=$(find build-minimal -type f \( -name s7commplus-cli -o -name s7commplus-cli.exe \) | head -1)
           python integration/emulator_test.py "$minimal"

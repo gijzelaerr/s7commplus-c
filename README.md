@@ -10,12 +10,13 @@ C API and lives here so that a fix in C reaches C++ in the same commit. Pass
 
 **Status:** a working client for S7CommPlus V1 (without the SessionKey handshake) and for
 V2 over TLS: the session setup, DB and memory-area reads and writes by byte offset (one item
-or many, split by the batch limits), symbolic reads and writes by LID path, EXPLORE, and
-password legitimation of TLS sessions (the legacy and the new exchange). It
-is tested against the [s7commplus](https://github.com/gijzelaerr/s7commplus) emulator on
-Linux, macOS and Windows, not yet against a real PLC. Still to come: browsing and tag names,
-the V1 SessionKey handshake and V3 integrity, subscriptions and alarms. Do not connect this to production equipment: test only against an isolated,
-non-safety-critical controller.
+or many, split by the batch limits), symbolic reads and writes by LID path, EXPLORE,
+password legitimation of TLS sessions (the legacy and the new exchange), and browsing: the
+program's objects and data blocks, and every tag with its access sequence, datatype and
+offsets from the PLC's type information. It is tested against the [s7commplus](https://github.com/gijzelaerr/s7commplus-python) emulator on
+Linux, macOS and Windows, not yet against a real PLC. Still to come: the V1 SessionKey
+handshake and V3 integrity, subscriptions and alarms. Do not connect this to production
+equipment: test only against an isolated, non-safety-critical controller.
 
 ## Build
 
@@ -65,6 +66,10 @@ device string picks the exchange, and the protection level read afterwards
 `S7COMMPLUS_ERR_AUTH`. SHA-1, SHA-256 and AES-256 are built in, so this needs nothing
 beyond the OpenSSL the TLS session already uses.
 
+`s7commplus_browse()` lists the tags as the Python reference's `browse()` does: names such
+as `DB5.motor.speed` or `DB41.aBool2d[0,2]`, and access sequences such as `8A0E0005.A.1`
+whose first part is the access area and the rest the LIDs for `s7commplus_read_symbolic()`.
+
 `s7commplus-cli` runs the same operations from the command line, for example
 `s7commplus-cli --tls 192.168.0.1 102 read 1 0 4`; see `tools/cli.c` for its commands. It
 takes a password from the `S7COMMPLUS_PASSWORD` environment variable.
@@ -75,11 +80,13 @@ takes a password from the `S7COMMPLUS_PASSWORD` environment variable.
 bytes and the reply parsers against malformed and truncated input. CI also runs
 `integration/emulator_test.py`, which starts the Python emulator (V1, V2 over TLS with
 a generated certificate, and password-protected V2 PLCs of both legitimation exchanges)
-and drives the CLI and the C++ example against it:
+and drives the CLI and the C++ example against it. Its browse case compares the CLI's tag
+list with the Python client's on the same emulator, also for type information captured
+from an S7-1500 (pass `--fixtures` with the s7commplus checkout's `tests/fixtures`):
 
 ```console
-python -m pip install "s7commplus @ git+https://github.com/gijzelaerr/s7commplus"
-python integration/emulator_test.py build/s7commplus-cli build/s7commplus-example-cpp
+git clone https://github.com/gijzelaerr/s7commplus-python s7commplus && python -m pip install ./s7commplus
+python integration/emulator_test.py --fixtures s7commplus/tests/fixtures build/s7commplus-cli build/s7commplus-example-cpp
 ```
 
 ## Conformance

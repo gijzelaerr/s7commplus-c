@@ -8,6 +8,7 @@
 
 #include "s7commplus/legitimation.h"
 #include "s7commplus/pvalue.h"
+#include "s7commplus/typeinfo.h"
 #include "s7commplus/vlq.h"
 
 static int hex_value(char c) {
@@ -94,6 +95,32 @@ static void answer(char *line, uint8_t *buffer) {
     } else if (strcmp(line, "mode") == 0) {
         printf("ok %s 0\n", s7commplus_legitimation_mode_name(s7commplus_session_version_legitimation_mode(buffer, size)));
         return;
+    } else if (strcmp(line, "vartypes") == 0) {
+        s7commplus_vartype *items;
+        size_t count;
+        if (s7commplus_decode_vartype_list(buffer, size, &items, &count, &consumed) == S7COMMPLUS_OK) {
+            fputs("ok ", stdout);
+            for (size_t i = 0; i < count; i++) {
+                printf("%s%" PRIu32 ":%" PRIu32 ":%u:%u:%u", i ? ";" : "", items[i].lid, items[i].symbol_crc,
+                       items[i].softdatatype, items[i].attribute_flags, items[i].bitoffset_flags);
+            }
+            printf(" %zu\n", consumed);
+            free(items);
+            return;
+        }
+    } else if (strcmp(line, "varnames") == 0) {
+        s7commplus_varname *names;
+        size_t count;
+        if (s7commplus_decode_varname_list(buffer, size, &names, &count, &consumed) == S7COMMPLUS_OK) {
+            fputs("ok ", stdout);
+            for (size_t i = 0; i < count; i++) {
+                if (i) putchar(',');
+                for (size_t j = 0; j < names[i].size; j++) printf("%02x", names[i].name[j]);
+            }
+            printf(" %zu\n", consumed);
+            free(names);
+            return;
+        }
     } else if (strcmp(line, "i64") == 0) {
         int64_t value;
         if (s7commplus_vlq_decode_i64(buffer, size, &value, &consumed) == S7COMMPLUS_OK) {

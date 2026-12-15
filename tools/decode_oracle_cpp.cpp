@@ -8,6 +8,7 @@
 
 #include "s7commplus/legitimation.hpp"
 #include "s7commplus/pvalue.hpp"
+#include "s7commplus/typeinfo.hpp"
 #include "s7commplus/vlq.hpp"
 
 namespace {
@@ -73,6 +74,32 @@ std::string answer(const std::string& line) {
                 out << digits[byte >> 4] << digits[byte & 15];
             }
             out << " 0";
+            return out.str();
+        }
+        if (kind == "vartypes") {
+            auto decoded = s7commplus::decode_vartype_list(data.data(), data.size());
+            std::ostringstream out;
+            out << "ok ";
+            for (std::size_t i = 0; i < decoded.value.size(); i++) {
+                const auto& v = decoded.value[i];
+                out << (i ? ";" : "") << v.lid << ':' << v.symbol_crc << ':' << +v.softdatatype << ':'
+                    << v.attribute_flags << ':' << +v.bitoffset_flags;
+            }
+            out << ' ' << decoded.consumed;
+            return out.str();
+        }
+        if (kind == "varnames") {
+            auto decoded = s7commplus::decode_varname_list(data.data(), data.size());
+            std::ostringstream out;
+            out << "ok ";
+            for (std::size_t i = 0; i < decoded.value.size(); i++) {
+                if (i) out << ',';
+                for (unsigned char byte : decoded.value[i]) {
+                    static const char digits[] = "0123456789abcdef";
+                    out << digits[byte >> 4] << digits[byte & 15];
+                }
+            }
+            out << ' ' << decoded.consumed;
             return out.str();
         }
         if (kind == "level") return "ok " + std::to_string(s7commplus::decode_protection_level(data.data(), data.size())) + " 0";
