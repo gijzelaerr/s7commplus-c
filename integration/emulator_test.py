@@ -513,7 +513,12 @@ def check_subscriptions(port: int, db: object, tls: list[str] | None = None) -> 
         blob = "8A0E0001.3.4.2"  # bytes 4..5 of DB1 as a ClassicBlob range
         subscription = session.send(f"subscribe --cycle 20 {count} {blob}")[0]
         assert subscription.isdigit(), subscription
+        # Two callbacks; one is removed after the first notification.
+        assert session.send(f"callback {subscription}") == ["ok"] and session.send(f"callback {subscription}") == ["ok"]
+        assert session.send("callback 12345") == ["error 1"]
         tick, sequence, values, errors = notification(session.send(f"receive {subscription} 3000")[0])
+        assert session.send("callbacks") == [f"{subscription}:1 {subscription}:1"]
+        assert session.send(f"uncallback {subscription}") == ["ok"]
         assert (sequence, values, errors) == (1, {7: "0000", 2: "0000"}, {}), (sequence, values)
         # Only the item that changed is sent.
         write(0, struct.pack(">h", -2))
@@ -527,6 +532,7 @@ def check_subscriptions(port: int, db: object, tls: list[str] | None = None) -> 
         assert tick == 14, tick
         assert session.send("read 1 0 2") == ["fffe"]  # the session still answers
         assert session.send(f"diagnostics {subscription}") == ["queued 0 dropped 0 missed 0"]
+        assert session.send("callbacks") == [f"{subscription}:1 {subscription}:14"]
         assert session.send(f"unsubscribe {subscription}") == ["ok"]
         write(0, b"\x00\x07")
         assert session.send("receive 0 300", 2) == ["timeout", "error 1"]
@@ -597,7 +603,9 @@ def check_resubscribe(port: int, db: object, flags: list[str] | None = None) -> 
     session = Session(port, ["--auto-reconnect", *(flags or [])])
     try:
         first = session.send("subscribe --cycle 20 8A0E0001.2=7")[0]
+        assert session.send(f"callback {first}") == ["ok"]
         assert notification(session.send(f"receive {first} 3000")[0])[2] == {7: "0005"}
+        assert session.send("callbacks") == [f"{first}:1"]
         assert session.send("read 2 0 2") == ["0000"]  # then the reset
         # A subscription depends on the session: auto-reconnect stands down.
         assert session.send("read 2 0 2") == ["error 1"]
@@ -608,8 +616,9 @@ def check_resubscribe(port: int, db: object, flags: list[str] | None = None) -> 
         assert restored[0] == "1" and restored[1].startswith(f"{first}="), restored
         second = restored[1].split("=")[1]
         assert session.send("lost") == ["0"]
-        # The restored subscription starts with the current value.
+        # The restored subscription starts with the current value, and keeps its callback.
         assert notification(session.send(f"receive {second} 3000")[0])[2] == {7: "0006"}
+        assert session.send("callbacks") == [f"{first}:2"]
         # Lost again, and forgotten: auto-reconnect works once nothing depends on the session.
         assert session.send("read 2 0 2") == ["0000"]
         assert session.send("reconnect") == ["generation 2"]

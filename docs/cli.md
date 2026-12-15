@@ -49,6 +49,7 @@ so it stays out of the process list.
 | `browse` | one line per tag: name, access sequence, datatype, offsets, CRC, string length, dimensions |
 | `subscribe [--cycle MS] [--credit N] ACCESS[=REF]...` | the subscription id |
 | `receive [ID] [TIMEOUT_MS]`, `unsubscribe ID`, `diagnostics ID` | |
+| `callback ID`, `uncallback ID`, `callbacks` | count a subscription's notifications with a callback (for tests); `callbacks` prints `ID:CALLS` |
 | `alarm-subscribe [LCID,...]`, `receive-alarm [TIMEOUT_MS]`, `alarm-unsubscribe ID` | |
 | `alarms [LCID,...]` | the active alarms |
 | `authenticate [USER]` | legitimate with each line of standard input in turn |

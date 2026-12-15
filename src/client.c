@@ -53,6 +53,8 @@ typedef struct subscription_spec {
     size_t count;
     uint32_t *lids; /* every item's LIDs; items[i].lids point into it */
     s7commplus_subscription_options options;
+    s7commplus_subscription_callback_entry *callbacks; /* kept for the subscription created again */
+    size_t callback_count;
 } subscription_spec;
 
 typedef struct data_subscription {
@@ -235,6 +237,7 @@ static int frame_queue_pop(frame_queue *queue, s7cp_buf *frame) {
 static void spec_free(subscription_spec *spec) {
     free(spec->items);
     free(spec->lids);
+    free(spec->callbacks);
     memset(spec, 0, sizeof *spec);
 }
 
@@ -260,6 +263,8 @@ static int spec_copy(subscription_spec *spec, const s7commplus_subscription_item
     spec->options = *options;
     return 1;
 }
+
+static data_subscription *find_subscription(s7commplus_client *client, uint32_t id);
 
 static void forget_lost(s7commplus_client *client) {
     for (size_t index = 0; index < client->lost_count; index++) spec_free(&client->lost[index]);
@@ -1552,6 +1557,14 @@ s7commplus_status s7commplus_client_resubscribe(s7commplus_client *client, s7com
         outcome[index].status = s7commplus_client_create_subscription(client, spec->items, spec->count, &spec->options,
                                                                       &outcome[index].new_id);
         if (outcome[index].status == S7COMMPLUS_OK) {
+            /* the callbacks go with it, as SubscriptionSpec.callbacks do */
+            data_subscription *created = find_subscription(client, outcome[index].new_id);
+            if (created != NULL && created->spec.callbacks == NULL) {
+                created->spec.callbacks = spec->callbacks;
+                created->spec.callback_count = spec->callback_count;
+                spec->callbacks = NULL;
+                spec->callback_count = 0;
+            }
             spec_free(spec);
             continue;
         }
@@ -2567,11 +2580,61 @@ static s7commplus_status route(s7commplus_client *client, data_subscription *sub
         subscription->dropped++;
     }
     subscription->queue[subscription->queued++] = notification;
+    int credit = 0;
     if (subscription->credit_limit > 0 && subscription->credit_step > 0 &&
         (int)notification->credit_tick >= subscription->next_credit_limit - 1) {
         int next = (subscription->next_credit_limit + (int)subscription->credit_step) % 255;
         subscription->next_credit_limit = next != 0 ? next : (int)subscription->credit_step;
-        return send_credit(client, subscription->id, subscription->next_credit_limit);
+        credit = subscription->next_credit_limit;
+    }
+    uint32_t id = subscription->id;
+    /* the callbacks as they are now: one may remove itself or another */
+    size_t callback_count = subscription->spec.callback_count;
+    if (callback_count > 0) {
+        s7commplus_subscription_callback_entry *callbacks = malloc(callback_count * sizeof *callbacks);
+        if (callbacks == NULL) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+        memcpy(callbacks, subscription->spec.callbacks, callback_count * sizeof *callbacks);
+        for (size_t index = 0; index < callback_count; index++) callbacks[index].callback(callbacks[index].user_data, notification);
+        free(callbacks);
+    }
+    return credit != 0 ? send_credit(client, id, credit) : S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_client_add_subscription_callback(s7commplus_client *client, uint32_t subscription_id,
+                                                              s7commplus_subscription_callback callback,
+                                                              void *user_data) {
+    if (callback == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no callback");
+    data_subscription *subscription = find_subscription(client, subscription_id);
+    if (subscription == NULL) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "unknown subscription 0x%lx", (unsigned long)subscription_id);
+    }
+    subscription_spec *spec = &subscription->spec;
+    s7commplus_subscription_callback_entry *grown =
+        realloc(spec->callbacks, (spec->callback_count + 1) * sizeof *grown);
+    if (grown == NULL) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    spec->callbacks = grown;
+    spec->callbacks[spec->callback_count].callback = callback;
+    spec->callbacks[spec->callback_count].user_data = user_data;
+    spec->callback_count++;
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_client_remove_subscription_callback(s7commplus_client *client, uint32_t subscription_id,
+                                                                 s7commplus_subscription_callback callback,
+                                                                 void *user_data) {
+    data_subscription *subscription = find_subscription(client, subscription_id);
+    if (subscription == NULL) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "unknown subscription 0x%lx", (unsigned long)subscription_id);
+    }
+    subscription_spec *spec = &subscription->spec;
+    for (size_t index = 0; index < spec->callback_count; index++) {
+        if (spec->callbacks[index].callback == callback && spec->callbacks[index].user_data == user_data) {
+            /* the first added, as list.remove takes */
+            memmove(spec->callbacks + index, spec->callbacks + index + 1,
+                    (spec->callback_count - index - 1) * sizeof *spec->callbacks);
+            spec->callback_count--;
+            break;
+        }
     }
     return S7COMMPLUS_OK;
 }

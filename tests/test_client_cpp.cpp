@@ -188,6 +188,15 @@ int main() {
         CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
     }
 
+    // A callback for a subscription the client does not have is refused.
+    try {
+        client.add_subscription_callback(7, [](const s7commplus::Notification&) {});
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_ARGUMENT);
+    }
+    client.remove_subscription_callback(7, 1);  // an unknown token: nothing to do
+
     std::puts("client C++ tests passed");
     return 0;
 }
