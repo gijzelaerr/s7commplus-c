@@ -229,6 +229,7 @@ s7commplus_status s7cp_parse_create_object_reply(const uint8_t *body, size_t siz
                     reply->has_role = 1;
                     reply->role = value;
                 } else {
+                    reply->has_roles = 1;
                     reply->roles = value;
                 }
             } else {

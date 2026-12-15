@@ -52,7 +52,7 @@
 #define S7CP_ID_OBJECT_NULL_SERVER_SESSION 288u
 #define S7CP_ID_SERVER_SESSION_CLIENT_RID 300u
 #define S7CP_ID_SERVER_SESSION_REQUEST 303u
-#define S7CP_ID_SERVER_SESSION_ROLE 304u
+#define S7CP_ID_SERVER_SESSION_ROLE 299u /* s7commplus protocol.py SERVER_SESSION_ROLE */
 #define S7CP_ID_SERVER_SESSION_ROLES 305u
 #define S7CP_ID_SERVER_SESSION_VERSION 306u
 #define S7CP_ID_PAOM_STRING 319u
@@ -98,6 +98,7 @@ typedef struct s7cp_create_object_reply {
     size_t challenge_size;
     int has_role;
     uint32_t role;
+    int has_roles;
     uint32_t roles;
 } s7cp_create_object_reply;
 

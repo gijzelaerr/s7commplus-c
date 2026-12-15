@@ -19,6 +19,36 @@
 
 namespace s7commplus {
 
+/// What the PLC's device string says about it (s7commplus_device_info).
+struct DeviceInfo {
+    std::string order_number;
+    std::string firmware;
+    std::optional<std::string> name;    ///< from the device table
+    std::optional<std::string> family;  ///< "s7-1200", "s7-1500", "s7-1500-sp", "plcsim" or "et200"
+
+    static DeviceInfo from(const s7commplus_device_info& c) {
+        DeviceInfo info;
+        info.order_number = c.order_number;
+        info.firmware = c.firmware;
+        if (c.name != nullptr) info.name = c.name;
+        if (c.family != nullptr) info.family = c.family;
+        return info;
+    }
+};
+
+/// (SystemOMS, ProjectOMS) of the session; ProjectOMS empty when the PLC did not say.
+struct OmsVersion {
+    std::uint32_t system_oms = 0;
+    std::optional<std::uint32_t> project_oms;
+};
+
+/// The device information of a PAOM device string, or nothing when it does not parse.
+inline std::optional<DeviceInfo> parse_device_string(const std::string& device_string) {
+    s7commplus_device_info c;
+    if (s7commplus_parse_device_string(device_string.c_str(), &c) != S7COMMPLUS_OK) return std::nullopt;
+    return DeviceInfo::from(c);
+}
+
 /// What a CPU reports about itself (s7commplus_identification); empty where the PLC refused the read.
 struct Identification {
     std::optional<std::string> order_number;
@@ -179,6 +209,31 @@ public:
     std::uint32_t session_id() const noexcept { return s7commplus_client_session_id(client_.get()); }
     bool tls_active() const noexcept { return s7commplus_client_tls_active(client_.get()) != 0; }
     std::string device_string() const { return s7commplus_client_device_string(client_.get()); }
+    /// Order number, firmware and module name from the device string; nothing when there is none.
+    std::optional<DeviceInfo> device_info() const {
+        s7commplus_device_info c;
+        if (s7commplus_client_device_info(client_.get(), &c) != S7COMMPLUS_OK) return std::nullopt;
+        return DeviceInfo::from(c);
+    }
+    std::optional<OmsVersion> session_oms_version() const {
+        OmsVersion v;
+        std::uint32_t project = 0;
+        int has_project = 0;
+        if (!s7commplus_client_session_oms_version(client_.get(), &v.system_oms, &project, &has_project)) return std::nullopt;
+        if (has_project) v.project_oms = project;
+        return v;
+    }
+    std::optional<std::uint32_t> server_session_role() const {
+        std::uint32_t role = 0;
+        if (!s7commplus_client_server_session_role(client_.get(), &role)) return std::nullopt;
+        return role;
+    }
+    std::optional<std::uint32_t> server_session_roles() const {
+        std::uint32_t roles = 0;
+        if (!s7commplus_client_server_session_roles(client_.get(), &roles)) return std::nullopt;
+        return roles;
+    }
+    bool secured_session() const noexcept { return s7commplus_client_secured_session(client_.get()) != 0; }
     /// The public key of the V1 SessionKey in use, empty without one.
     std::string session_key_fingerprint() const {
         const char* fingerprint = s7commplus_client_session_key_fingerprint(client_.get());

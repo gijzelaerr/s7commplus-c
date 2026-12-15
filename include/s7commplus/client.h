@@ -98,6 +98,43 @@ int s7commplus_client_tls_active(const s7commplus_client *client);
 /** The device string of the PLC's ServerSessionVersion ("1;6ES7 512-1DK01-0AB0 ;V2.9"),
  * or "" when it sent none. Valid until the next connect or disconnect. */
 const char *s7commplus_client_device_string(const s7commplus_client *client);
+/** What a PLC's device string says about it (s7commplus DeviceInfo). */
+typedef struct s7commplus_device_info {
+    char order_number[64]; /**< the article number, e.g. "6ES7 512-1SK01-0AB0" */
+    char firmware[64];     /**< the firmware version as sent, e.g. "V1.8" */
+    const char *name;      /**< the module name from the device table, NULL when unknown */
+    const char *family;    /**< "s7-1200", "s7-1500", "s7-1500-sp", "plcsim" or "et200"; NULL when unknown */
+} s7commplus_device_info;
+
+/** Split a PAOM device string "<series>;<order number>;<firmware>" (fields may be padded with
+ * spaces). S7COMMPLUS_ERR_MALFORMED without three fields or an order number,
+ * S7COMMPLUS_ERR_RANGE when a field does not fit. */
+s7commplus_status s7commplus_parse_device_string(const char *device_string, s7commplus_device_info *info);
+/** The module name of an order number (or of the middle field of a PAOM string), NULL when
+ * the table does not list it. The table is s7commplus's, transcribed from TIA Portal's device
+ * catalog and not verified against live PLCs. */
+const char *s7commplus_device_name(const char *order_number);
+/** The controller family of an order number, as for s7commplus_device_info.family. */
+const char *s7commplus_device_family(const char *order_number);
+/** The device information of the session's device string; no request is sent.
+ * S7COMMPLUS_ERR_NOT_CONNECTED, or S7COMMPLUS_ERR_MALFORMED when the PLC sent none. */
+s7commplus_status s7commplus_client_device_info(const s7commplus_client *client, s7commplus_device_info *info);
+
+/** (SystemOMS, ProjectOMS) of the session's ServerSessionVersion: SystemOMS is the OMS session
+ * version (64..448, V1..V7), ProjectOMS that of the loaded project, where 0 means none is
+ * loaded. Returns 0 when not connected or without a SystemOMS; *has_project_oms is 0 when the
+ * PLC did not say. */
+int s7commplus_client_session_oms_version(const s7commplus_client *client, uint32_t *system_oms, uint32_t *project_oms,
+                                          int *has_project_oms);
+/** ServerSession.Role (attribute 299) of the CreateObject reply; returns 0 when not sent. */
+int s7commplus_client_server_session_role(const s7commplus_client *client, uint32_t *role);
+/** ServerSession.Roles (attribute 305): the mask of every role the session may take, its bits
+ * not decoded; returns 0 when not sent. */
+int s7commplus_client_server_session_roles(const s7commplus_client *client, uint32_t *roles);
+/** Whether the PLC advertised a secured session: Role bit 0x20000000, seen on SessionKey PLCs
+ * in TIA Portal captures (s7commplus SERVER_SESSION_ROLE_SECURED_BIT); not verified on a live PLC. */
+int s7commplus_client_secured_session(const s7commplus_client *client);
+
 /** The SHA-256 of the PLC's TLS certificate; S7COMMPLUS_ERR_TLS without TLS. */
 s7commplus_status s7commplus_client_peer_certificate_fingerprint(s7commplus_client *client, uint8_t out[32]);
 /** The TLS OMS exporter secret (RFC 8446 exporter "EXPERIMENTAL_OMS", 32 bytes). */

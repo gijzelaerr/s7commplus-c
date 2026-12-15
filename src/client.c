@@ -100,6 +100,10 @@ struct s7commplus_client {
     uint8_t *session_version;
     size_t session_version_size;
     char device[256];
+    int has_session_role;
+    uint32_t session_role;   /* ServerSession.Role (299) */
+    int has_session_roles;
+    uint32_t session_roles;  /* ServerSession.Roles (305) */
     size_t max_items;
     size_t max_request_bytes;
     uint64_t last_return_value;
@@ -328,6 +332,8 @@ static void reset_session(s7commplus_client *client) {
     client->session_version = NULL;
     client->session_version_size = 0;
     client->device[0] = '\0';
+    client->has_session_role = 0;
+    client->has_session_roles = 0;
     client->has_protection_level = 0;
     client->protection_level = 0;
     s7cp_wipe(client->oms_secret, sizeof client->oms_secret);
@@ -367,6 +373,39 @@ int s7commplus_client_protocol_version(const s7commplus_client *client) {
 }
 uint32_t s7commplus_client_session_id(const s7commplus_client *client) { return client->session_id; }
 int s7commplus_client_tls_active(const s7commplus_client *client) { return client->tls_active; }
+s7commplus_status s7commplus_client_device_info(const s7commplus_client *client, s7commplus_device_info *info) {
+    if (info == NULL) return S7COMMPLUS_ERR_ARGUMENT;
+    memset(info, 0, sizeof *info);
+    if (!s7commplus_client_connected(client)) return S7COMMPLUS_ERR_NOT_CONNECTED;
+    return s7commplus_parse_device_string(client->device, info);
+}
+
+int s7commplus_client_session_oms_version(const s7commplus_client *client, uint32_t *system_oms, uint32_t *project_oms,
+                                          int *has_project_oms) {
+    if (!s7commplus_client_connected(client)) {
+        *system_oms = *project_oms = 0;
+        *has_project_oms = 0;
+        return 0;
+    }
+    return s7commplus_session_oms_version(client->session_version, client->session_version_size, system_oms, project_oms,
+                                          has_project_oms);
+}
+
+int s7commplus_client_server_session_role(const s7commplus_client *client, uint32_t *role) {
+    *role = client->session_role;
+    return s7commplus_client_connected(client) && client->has_session_role;
+}
+
+int s7commplus_client_server_session_roles(const s7commplus_client *client, uint32_t *roles) {
+    *roles = client->session_roles;
+    return s7commplus_client_connected(client) && client->has_session_roles;
+}
+
+int s7commplus_client_secured_session(const s7commplus_client *client) {
+    uint32_t role;
+    return s7commplus_client_server_session_role(client, &role) && (role & 0x20000000u) != 0;
+}
+
 const char *s7commplus_client_device_string(const s7commplus_client *client) { return client->device; }
 const char *s7commplus_client_last_error(const s7commplus_client *client) { return client->error; }
 uint64_t s7commplus_client_last_return_value(const s7commplus_client *client) { return client->last_return_value; }
@@ -978,6 +1017,10 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
         }
         client->session_id = created.session_id;
         client->subscription_container_id = created.subscription_container_id;
+        client->has_session_role = created.has_role;
+        client->session_role = created.role;
+        client->has_session_roles = created.has_roles;
+        client->session_roles = created.roles;
         /* The reply's frame version is the protocol version the PLC negotiated. */
         client->protocol_version = client->last_frame_version;
         if (created.session_version == NULL) {

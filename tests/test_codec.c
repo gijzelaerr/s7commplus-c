@@ -238,6 +238,17 @@ static void test_create_object_reply(void) {
     CHECK(reply.session_id == 0x70000001u && reply.subscription_container_id == 0x70000002u);
     CHECK(reply.session_version != NULL && reply.session_version_size == 3);
     CHECK(strcmp(reply.public_key_fingerprint, "01:1A73081F096B42BD") == 0);
+    CHECK(!reply.has_role && !reply.has_roles);
+    /* ServerSession.Role (299) and Roles (305) as UDInts; 304 (SessionResponse) is no role. */
+    size = from_hex("00028780808001878080800200"
+                    "a1000000d3821f0000"
+                    "a38230000407"
+                    "a3822b00048280808001"
+                    "a38231000402"
+                    "a2",
+                    body);
+    CHECK(s7cp_parse_create_object_reply(body, size, &reply) == S7COMMPLUS_OK);
+    CHECK(reply.has_role && reply.role == 0x20000001u && reply.has_roles && reply.roles == 2);
     /* No object ids: the PLC created no session. */
     size = from_hex("00" "00", body);
     CHECK(s7cp_parse_create_object_reply(body, size, &reply) == S7COMMPLUS_ERR_PLC);

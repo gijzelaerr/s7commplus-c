@@ -204,6 +204,12 @@ if (s7commplus_read_identification(client, &id) == S7COMMPLUS_OK) {
 }
 ```
 
+`s7commplus_client_device_info()` splits the device string the PLC sent at connect into order
+number and firmware, and names the module and its family from the Python client's device
+table, without a request. `s7commplus_client_session_oms_version()`,
+`s7commplus_client_server_session_role()` and `s7commplus_client_server_session_roles()`
+report what the session negotiated.
+
 `s7commplus_set_operating_state(client, S7COMMPLUS_OPERATING_STATE_STOP, 20000)` stops the
 CPU and waits until it reports STOP. It stops or starts the PLC program: use it only where
 that is safe.

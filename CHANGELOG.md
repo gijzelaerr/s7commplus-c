@@ -14,6 +14,8 @@ The first release.
 - Tag reads and writes by name, as raw bytes or typed values (`s7commplus/values.h`), and a
   program-change check that browses again after a download
 - CPU operating state and RUN/STOP, the PLC clock, and the CPU's identification
+- Device info from the device string (module names from the Python client's table) and session
+  info: OMS versions, ServerSession role and roles
 - Reconnect, resubscribe and automatic reconnect of reads
 - Header-only C++17 wrapper
 - `s7commplus-cli` command-line client
