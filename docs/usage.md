@@ -225,6 +225,20 @@ Notifications that arrive while a request waits for its reply are kept, and cred
 granted as the Python client does. `s7commplus_client_subscription_diagnostics()` counts
 queued, dropped and missed notifications.
 
+`s7commplus_client_add_subscription_callback()` calls a function with each notification as
+the client dispatches it, inside `s7commplus_client_receive_notification()`; the notification
+is still queued too. Callbacks stay with a subscription that `s7commplus_client_resubscribe()`
+creates again. A callback must not call the client.
+
+```c
+static void on_change(void *user_data, const s7commplus_notification *n) {
+    ++*(unsigned *)user_data;
+}
+
+unsigned changes = 0;
+s7commplus_client_add_subscription_callback(client, id, on_change, &changes);
+```
+
 ## Reconnecting
 
 `s7commplus_client_reconnect()` opens a new session with the options of the last
@@ -304,7 +318,11 @@ s7commplus::Value speed = client.read_value("DB5.motor.speed");
 
 auto item = s7commplus::SubscriptionItem::from_access_sequence("8A0E0005.A");
 auto id = client.create_subscription({item});
-auto notification = client.receive_notification(id, 1000);
+auto token = client.add_subscription_callback(id, [](const s7commplus::Notification& n) {
+    std::cout << "sequence " << n.sequence_number << '\n';
+});
+auto notification = client.receive_notification(id, 1000);  // the callback runs in here
+client.remove_subscription_callback(id, token);
 ```
 
 See [`examples/read_write.cpp`](../examples/read_write.cpp) for a complete program.

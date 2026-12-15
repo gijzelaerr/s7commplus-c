@@ -86,6 +86,11 @@
  *                                          alarm id, state, name, all-states info, domain,
  *                                          message type, sequence counter, timestamp, then
  *                                          LCID=alarm text for each language
+ *   callback ID                            count ID's notifications with a subscription
+ *                                          callback; prints "ok"
+ *   uncallback ID                          remove that callback; prints "ok"
+ *   callbacks                              "ID:CALLS" for each callback added, ID as added
+ *                                          (it stays with a resubscribed subscription)
  *   session                                run the commands of each standard input line
  *                                          on one connection; "error ..." for a failure
  *
@@ -112,6 +117,21 @@ static unsigned long long number(const char *text, int *ok) {
     unsigned long long value = strtoull(text, &end, 0);
     if (*text == '\0' || *end != '\0') *ok = 0;
     return value;
+}
+
+/* The callbacks `callback` added: each counts the notifications it saw. */
+typedef struct counted_callback {
+    uint32_t id;
+    unsigned long calls;
+    int active;
+} counted_callback;
+
+static counted_callback callbacks[16];
+static size_t callback_count;
+
+static void count_notification(void *user_data, const s7commplus_notification *notification) {
+    (void)notification;
+    ((counted_callback *)user_data)->calls++;
 }
 
 /* Text on one line: tab, newline, carriage return and backslash escaped as in C. */
@@ -821,6 +841,40 @@ static int run(s7commplus_client *client, int argc, char **argv) {
                                    : s7commplus_client_delete_alarm_subscription(client, id);
         if (status != S7COMMPLUS_OK) return failure(client, status);
         puts("ok");
+        return 0;
+    }
+    if (strcmp(command, "callback") == 0 && argc == 2) {
+        uint32_t id = (uint32_t)number(argv[1], &ok);
+        if (!ok || callback_count == sizeof callbacks / sizeof callbacks[0]) return usage();
+        counted_callback *entry = &callbacks[callback_count];
+        entry->id = id;
+        entry->calls = 0;
+        status = s7commplus_client_add_subscription_callback(client, id, count_notification, entry);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        entry->active = 1;
+        callback_count++;
+        puts("ok");
+        return 0;
+    }
+    if (strcmp(command, "uncallback") == 0 && argc == 2) {
+        uint32_t id = (uint32_t)number(argv[1], &ok);
+        if (!ok) return usage();
+        for (size_t i = 0; i < callback_count; i++) {
+            if (callbacks[i].active && callbacks[i].id == id) {
+                status = s7commplus_client_remove_subscription_callback(client, id, count_notification, &callbacks[i]);
+                if (status != S7COMMPLUS_OK) return failure(client, status);
+                callbacks[i].active = 0;
+                break;
+            }
+        }
+        puts("ok");
+        return 0;
+    }
+    if (strcmp(command, "callbacks") == 0 && argc == 1) {
+        for (size_t i = 0; i < callback_count; i++) {
+            printf("%s%lu:%lu", i > 0 ? " " : "", (unsigned long)callbacks[i].id, callbacks[i].calls);
+        }
+        putchar('\n');
         return 0;
     }
     if (strcmp(command, "diagnostics") == 0 && argc == 2) {

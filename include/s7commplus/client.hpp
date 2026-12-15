@@ -6,6 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -448,10 +451,30 @@ public:
     /// S7COMMPLUS_ERR_TIMEOUT when none came in time (negative: the connect timeout).
     Notification receive_notification(std::uint32_t subscription_id = 0, int timeout_ms = -1) {
         s7commplus_notification* n = nullptr;
-        check(s7commplus_client_receive_notification(get(), subscription_id, timeout_ms, &n));
+        s7commplus_status status = s7commplus_client_receive_notification(get(), subscription_id, timeout_ms, &n);
+        rethrow_callback_error(n);
+        check(status);
         Notification out = Notification::from(*n);
         s7commplus_notification_free(n);
         return out;
+    }
+    /// Call `callback` with every notification of `subscription_id` as the client dispatches
+    /// it (inside receive_notification); it stays with the subscription across resubscribe().
+    /// Returns a token for remove_subscription_callback(). An exception a callback throws
+    /// comes out of receive_notification(). Do not call the client from a callback.
+    std::uint64_t add_subscription_callback(std::uint32_t subscription_id,
+                                            std::function<void(const Notification&)> callback) {
+        auto owned = std::make_unique<Callback>(Callback{callback_error_.get(), std::move(callback)});
+        check(s7commplus_client_add_subscription_callback(get(), subscription_id, &Client::dispatch, owned.get()));
+        std::uint64_t token = ++last_callback_token_;
+        callbacks_.emplace(token, std::move(owned));
+        return token;
+    }
+    void remove_subscription_callback(std::uint32_t subscription_id, std::uint64_t token) {
+        auto found = callbacks_.find(token);
+        if (found == callbacks_.end()) return;
+        check(s7commplus_client_remove_subscription_callback(get(), subscription_id, &Client::dispatch, found->second.get()));
+        callbacks_.erase(found);
     }
     s7commplus_subscription_diagnostics subscription_diagnostics(std::uint32_t subscription_id) {
         s7commplus_subscription_diagnostics d{};
@@ -560,6 +583,29 @@ public:
     s7commplus_client* get() noexcept { return client_.get(); }
 
 private:
+    struct Callback {
+        std::exception_ptr* error;  // the Client's, heap-held so that it survives a move
+        std::function<void(const Notification&)> function;
+    };
+
+    static void dispatch(void* user_data, const s7commplus_notification* notification) {
+        auto* callback = static_cast<Callback*>(user_data);
+        if (*callback->error) return;  // the first error stops the others
+        try {
+            callback->function(Notification::from(*notification));
+        } catch (...) {
+            *callback->error = std::current_exception();
+        }
+    }
+
+    void rethrow_callback_error(s7commplus_notification* notification) {
+        if (!*callback_error_) return;
+        std::exception_ptr error = *callback_error_;
+        *callback_error_ = nullptr;
+        s7commplus_notification_free(notification);
+        std::rethrow_exception(error);
+    }
+
     std::vector<ProgramObject> objects(bool datablocks) {
         s7commplus_program_object* objects = nullptr;
         std::size_t count = 0;
@@ -614,6 +660,10 @@ private:
     }
 
     std::unique_ptr<s7commplus_client, void (*)(s7commplus_client*)> client_;
+    // Heap-held, so their addresses (the C callbacks' user data) survive a move of the Client.
+    std::map<std::uint64_t, std::unique_ptr<Callback>> callbacks_;
+    std::uint64_t last_callback_token_ = 0;
+    std::unique_ptr<std::exception_ptr> callback_error_ = std::make_unique<std::exception_ptr>();
 };
 
 }  // namespace s7commplus

@@ -304,6 +304,28 @@ s7commplus_status s7commplus_client_delete_subscription(s7commplus_client *clien
 s7commplus_status s7commplus_client_receive_notification(s7commplus_client *client, uint32_t subscription_id,
                                                          int timeout_ms, s7commplus_notification **notification);
 
+/** Called with each notification of a subscription as the client dispatches it (while
+ * receiving notifications), after it is queued for s7commplus_client_receive_notification.
+ * The notification is only valid during the call; do not call the client from a callback. */
+typedef void (*s7commplus_subscription_callback)(void *user_data, const s7commplus_notification *notification);
+
+/** A callback and its user data. */
+typedef struct s7commplus_subscription_callback_entry {
+    s7commplus_subscription_callback callback;
+    void *user_data;
+} s7commplus_subscription_callback_entry;
+
+/** Call `callback` with every notification of `subscription_id`, after the ones added before.
+ * Callbacks stay with a lost subscription that s7commplus_client_resubscribe creates again,
+ * as the Python client's add_subscription_callback. */
+s7commplus_status s7commplus_client_add_subscription_callback(s7commplus_client *client, uint32_t subscription_id,
+                                                              s7commplus_subscription_callback callback,
+                                                              void *user_data);
+/** Remove the first callback added with this function and user data; nothing when none was. */
+s7commplus_status s7commplus_client_remove_subscription_callback(s7commplus_client *client, uint32_t subscription_id,
+                                                                 s7commplus_subscription_callback callback,
+                                                                 void *user_data);
+
 typedef struct s7commplus_subscription_diagnostics {
     size_t queued_notifications;
     size_t dropped_notifications;  /**< queue overflows and stale change counters */

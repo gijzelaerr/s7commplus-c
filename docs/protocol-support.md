@@ -34,7 +34,7 @@ this library with it.
 | XML metadata: zlib streams with Siemens preset dictionaries, `explore_xml` | supported (the LGPL dictionaries are loaded at runtime, not shipped) |
 | Block properties (sizes, times, titles, comments, IdentES header, data block kind) | supported |
 | TIA comments, resolved onto variable names (`get_comments`) | supported (experimental, as in the Python client) |
-| Subscription callbacks | not yet (poll with `receive_notification`) |
+| Subscription callbacks | supported (they run inside `receive_notification`) |
 | Block upload and download | not implemented (not in the Python client either) |
 
 ## Testing
