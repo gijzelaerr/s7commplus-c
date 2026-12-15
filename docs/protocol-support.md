@@ -26,7 +26,7 @@ this library with it.
 | Program objects, data blocks, browse (tag names, access sequences, datatypes, offsets) | supported |
 | Data subscriptions, credit handling, diagnostics | supported |
 | Alarm subscriptions, alarm notifications with texts, active alarms | supported |
-| Typed tag reads and writes by name (`read_tag`, `read_value`) | not yet |
+| Tag reads and writes by name, raw and typed, with a tag catalog | supported (structs and arrays: by their leaves) |
 | CPU state, RUN/STOP, PLC clock, identification (I&M0-3, module name) | supported |
 | Device info | not yet |
 | Reconnect, resubscribe, automatic reconnect | not yet |

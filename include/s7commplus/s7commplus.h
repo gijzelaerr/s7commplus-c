@@ -11,6 +11,7 @@
 #include "s7commplus/pvalue.h"
 #include "s7commplus/status.h"
 #include "s7commplus/typeinfo.h"
+#include "s7commplus/values.h"
 #include "s7commplus/version.h"
 #include "s7commplus/vlq.h"
 

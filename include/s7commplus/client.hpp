@@ -14,6 +14,7 @@
 #include "s7commplus/client.h"
 #include "s7commplus/notification.hpp"
 #include "s7commplus/pvalue.hpp"
+#include "s7commplus/values.hpp"
 
 namespace s7commplus {
 
@@ -253,6 +254,68 @@ public:
         }
         s7commplus_variables_free(variables, count);
         return out;
+    }
+
+    /// Browse again and replace the tag catalog that the named reads and writes use.
+    void refresh_tag_catalog() { check(s7commplus_refresh_tag_catalog(get())); }
+    /// Forget the tag catalog; the next name lookup browses again.
+    void invalidate_tag_catalog() noexcept { s7commplus_invalidate_tag_catalog(get()); }
+    /// The catalog's tag named `name`.
+    Variable resolve_tag(const std::string& name) {
+        const s7commplus_variable* v = nullptr;
+        check(s7commplus_resolve_tag(get(), name.c_str(), &v));
+        return {v->name, v->access_sequence, v->softdatatype, v->opt_address, v->opt_bitoffset, v->nonopt_address,
+                v->nonopt_bitoffset, v->symbol_crc, v->string_length,
+                std::vector<s7commplus_dimension>(v->dimensions, v->dimensions + v->dimension_count)};
+    }
+    /// The names of the leaves of a struct or array, in catalog order.
+    std::vector<std::string> tag_members(const std::string& name) {
+        const s7commplus_variable* tags = nullptr;
+        std::size_t count = 0;
+        check(s7commplus_tag_catalog(get(), &tags, &count));
+        std::vector<std::string> out;
+        for (std::size_t i = 0; i < count; i++) {
+            if (s7commplus_tag_is_member(name.c_str(), tags[i].name)) out.emplace_back(tags[i].name);
+        }
+        return out;
+    }
+    /// One tag's raw bytes by name; throws Error (status S7COMMPLUS_ERR_PLC) when refused.
+    std::vector<std::uint8_t> read_tag(const std::string& name) {
+        std::uint8_t* data = nullptr;
+        std::size_t size = 0;
+        check(s7commplus_read_tag(get(), name.c_str(), &data, &size));
+        std::vector<std::uint8_t> out(data, data + size);
+        s7commplus_free(data);
+        return out;
+    }
+    /// Raw bytes by name; an empty optional for a tag the PLC refused.
+    std::vector<std::optional<std::vector<std::uint8_t>>> read_tags(const std::vector<std::string>& names) {
+        std::vector<const char*> c_names;
+        for (const auto& name : names) c_names.push_back(name.c_str());
+        std::vector<s7commplus_tag_result> results(names.size());
+        s7commplus_status status = s7commplus_read_tags(get(), c_names.data(), c_names.size(), results.data());
+        if (status != S7COMMPLUS_OK && status != S7COMMPLUS_ERR_PLC) check(status);
+        std::vector<std::optional<std::vector<std::uint8_t>>> out;
+        for (const auto& result : results) {
+            if (result.error == 0 && result.data != nullptr) out.emplace_back(std::vector<std::uint8_t>(result.data, result.data + result.size));
+            else out.emplace_back(std::nullopt);
+        }
+        s7commplus_tag_results_clear(results.data(), results.size());
+        return out;
+    }
+    /// Write one tag's raw bytes by name.
+    void write_tag(const std::string& name, const std::vector<std::uint8_t>& data) {
+        check(s7commplus_write_tag(get(), name.c_str(), data.data(), data.size()));
+    }
+    /// One tag as a typed value.
+    Value read_value(const std::string& name) {
+        s7commplus_value value{};
+        check(s7commplus_read_value(get(), name.c_str(), &value));
+        return Value::adopt(value);
+    }
+    /// Write a typed value to one tag.
+    void write_value(const std::string& name, const Value& value) {
+        check(s7commplus_write_value(get(), name.c_str(), &value.c()));
     }
 
     /// Data subscriptions (experimental, as in the reference).

@@ -81,6 +81,24 @@ int main() {
     CHECK(notification.value.values() == (std::map<std::uint32_t, std::vector<std::uint8_t>>{{7, {0x02}}}));
     CHECK(notification.value.errors() == (std::map<std::uint32_t, std::uint8_t>{{2, 0x13}}));
 
+    // Typed values own their text: copies and moves keep it.
+    s7commplus::Value text = s7commplus::Value::text("h\xc3\xa9llo");
+    s7commplus::Value copy = text;
+    s7commplus::Value moved = std::move(text);
+    CHECK(copy.as_text() == "h\xc3\xa9llo" && moved.as_text() == "h\xc3\xa9llo");
+    copy = s7commplus::Value::integer(-5);
+    CHECK(copy.kind() == S7COMMPLUS_VALUE_INT && copy.as_integer() == -5);
+    std::uint8_t* raw = nullptr;
+    std::size_t size = 0;
+    CHECK(s7commplus_value_encode(S7COMMPLUS_SDT_STRING, &moved.c(), 6, &raw, &size) == S7COMMPLUS_OK && size == 8);
+    s7commplus_free(raw);
+    try {
+        client.read_value("DB1.x");
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+
     std::puts("client C++ tests passed");
     return 0;
 }

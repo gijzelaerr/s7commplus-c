@@ -147,6 +147,9 @@ void s7cp_encode_get_var_substreamed(s7cp_buf *out, uint32_t object_id, uint32_t
 void s7cp_encode_set_variable(s7cp_buf *out, uint32_t object_id, uint32_t address, const uint8_t *value,
                               size_t value_size);
 
+/* The PValue that writes a named tag's raw bytes, in the form its software datatype goes out
+ * in (s7commplus catalog.py _WRITE_FORMS and _WIRE_TYPES). */
+s7commplus_status s7cp_tag_write_pvalue(uint32_t softdatatype, const uint8_t *raw, size_t size, s7cp_buf *out);
 void s7cp_encode_explore_request(s7cp_buf *out, uint32_t explore_id, const uint32_t *attributes, size_t count);
 
 /* The return value of a fatal SystemEvent, as S7COMMPLUS_ERR_PROTOCOL with *return_value

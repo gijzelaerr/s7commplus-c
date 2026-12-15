@@ -21,6 +21,7 @@
 #include "s7commplus/pvalue.h"
 #include "s7commplus/status.h"
 #include "s7commplus/typeinfo.h"
+#include "s7commplus/values.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -324,6 +325,54 @@ typedef struct s7commplus_identification {
 s7commplus_status s7commplus_read_identification(s7commplus_client *client, s7commplus_identification *identification);
 /** Free what s7commplus_read_identification allocated. */
 void s7commplus_identification_clear(s7commplus_identification *identification);
+
+/* --- Named tags ---
+ *
+ * Reads and writes by the names browse() gives ("DB5.motor.speed"). The client browses once
+ * on first use and keeps the result as its tag catalog until s7commplus_refresh_tag_catalog().
+ * Requests carry symbol CRC 0 (no layout check), so refresh the catalog after a program
+ * download before writing. */
+
+/** Browse again and replace the tag catalog. */
+s7commplus_status s7commplus_refresh_tag_catalog(s7commplus_client *client);
+/** Forget the tag catalog; the next name lookup browses again. */
+void s7commplus_invalidate_tag_catalog(s7commplus_client *client);
+/** The catalog's tags, in browse order (browsed now if there is none). Valid until the next
+ * refresh or invalidation. Use s7commplus_tag_is_member() to find a struct's or array's leaves. */
+s7commplus_status s7commplus_tag_catalog(s7commplus_client *client, const s7commplus_variable **tags, size_t *count);
+/** The catalog's tag named `name`; S7COMMPLUS_ERR_ARGUMENT for an unknown name. */
+s7commplus_status s7commplus_resolve_tag(s7commplus_client *client, const char *name, const s7commplus_variable **tag);
+
+/** The result of one tag read: its raw bytes (allocated), or the PLC's error. */
+typedef struct s7commplus_tag_result {
+    uint8_t *data;  /**< big-endian bytes, as s7commplus_value_decode() takes them; NULL on an error */
+    size_t size;
+    uint64_t error; /**< non-zero: the PLC refused the item */
+} s7commplus_tag_result;
+
+/** Read tags by name, one result per name, split over several requests by the batch limits.
+ * S7COMMPLUS_ERR_PLC when the PLC refused one or more (the others are still filled in). Free
+ * the results with s7commplus_tag_results_clear. */
+s7commplus_status s7commplus_read_tags(s7commplus_client *client, const char *const *names, size_t count,
+                                       s7commplus_tag_result *results);
+void s7commplus_tag_results_clear(s7commplus_tag_result *results, size_t count);
+/** Write tags by name. Each value is the tag's raw bytes in the layout s7commplus_read_tags
+ * returns (s7commplus_value_encode() builds them). Every value is encoded before anything is
+ * sent; a batch over the limits is split and is not atomic. Writes are never retried.
+ * S7COMMPLUS_ERR_PLC when the PLC refused one or more (`errors` says which). */
+s7commplus_status s7commplus_write_tags(s7commplus_client *client, const char *const *names,
+                                        const uint8_t *const *data, const size_t *sizes, size_t count,
+                                        uint64_t *errors);
+/** Read one tag's raw bytes, allocated: free with s7commplus_free. */
+s7commplus_status s7commplus_read_tag(s7commplus_client *client, const char *name, uint8_t **data, size_t *size);
+/** Write one tag's raw bytes. */
+s7commplus_status s7commplus_write_tag(s7commplus_client *client, const char *name, const uint8_t *data, size_t size);
+/** Read one tag as a typed value (see s7commplus/values.h); release it with
+ * s7commplus_value_clear. Structs and arrays: read their leaves (s7commplus_tag_is_member). */
+s7commplus_status s7commplus_read_value(s7commplus_client *client, const char *name, s7commplus_value *value);
+/** Write a typed value to one tag: S7COMMPLUS_ERR_ARGUMENT or _RANGE, with nothing sent, for
+ * a value that does not fit the tag. */
+s7commplus_status s7commplus_write_value(s7commplus_client *client, const char *name, const s7commplus_value *value);
 
 #ifdef __cplusplus
 }

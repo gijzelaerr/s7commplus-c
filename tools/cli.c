@@ -31,6 +31,15 @@
  *   read-symbolic AREA LID,LID,... [CRC]   AREA: a number (0x8A0E0001 for DB1)
  *   write-symbolic AREA LID,LID,... TYPE VALUE   TYPE: a datatype number; VALUE: an integer
  *                                          (bits for REAL and LREAL)
+ *   read-tag NAME                          hex of a browsed tag's raw bytes
+ *   write-tag NAME HEX                     write a tag's raw bytes; prints "ok"
+ *   read-value NAME                        the tag's typed value: true/false, a number,
+ *                                          U+XXXX for a character, text, YYYY-MM-DD,
+ *                                          NNNns for a duration, HH:MM:SS.nnnnnnnnn,
+ *                                          YYYY-MM-DDTHH:MM:SS.nnnnnnnnn, or "raw HEX"
+ *   write-value NAME VALUE                 write a typed value (the forms read-value
+ *                                          prints; an integer in the type's own unit for
+ *                                          the time types); prints "ok"
  *   explore ID [ATTR,ATTR,...]             hex of the reply payload
  *   objects                                one line per program object: RID, class id,
  *                                          block number (or -) and name, tab-separated
@@ -85,6 +94,113 @@ static unsigned long long number(const char *text, int *ok) {
 static void print_hex(const uint8_t *data, size_t size) {
     for (size_t index = 0; index < size; index++) printf("%02x", data[index]);
     putchar('\n');
+}
+
+/* A typed value as read-value prints it. */
+static void print_value(const s7commplus_value *v) {
+    const s7commplus_datetime *d = &v->as.datetime;
+    switch (v->kind) {
+    case S7COMMPLUS_VALUE_BOOL: puts(v->as.boolean ? "true" : "false"); break;
+    case S7COMMPLUS_VALUE_INT: printf("%lld\n", (long long)v->as.integer); break;
+    case S7COMMPLUS_VALUE_UINT: printf("%llu\n", (unsigned long long)v->as.unsigned_integer); break;
+    case S7COMMPLUS_VALUE_FLOAT: printf("%.17g\n", v->as.real); break;
+    case S7COMMPLUS_VALUE_CHAR: printf("U+%04X\n", (unsigned)v->as.character); break;
+    case S7COMMPLUS_VALUE_STRING: printf("%s\n", v->text); break;
+    case S7COMMPLUS_VALUE_DATE: printf("%04d-%02u-%02u\n", (int)d->year, d->month, d->day); break;
+    case S7COMMPLUS_VALUE_DURATION: printf("%lldns\n", (long long)v->as.nanoseconds); break;
+    case S7COMMPLUS_VALUE_TIME_OF_DAY: {
+        long long ns = (long long)v->as.nanoseconds;
+        printf("%02lld:%02lld:%02lld.%09lld\n", ns / 3600000000000ll, ns / 60000000000ll % 60, ns / 1000000000ll % 60,
+               ns % 1000000000ll);
+        break;
+    }
+    case S7COMMPLUS_VALUE_DATE_TIME:
+        printf("%04d-%02u-%02uT%02u:%02u:%02u.%09u\n", (int)d->year, d->month, d->day, d->hour, d->minute, d->second,
+               (unsigned)d->nanosecond);
+        break;
+    default:
+        fputs("raw ", stdout);
+        print_hex(v->raw, v->raw_size);
+        break;
+    }
+}
+
+/* Parse write-value's VALUE for a tag of `softdatatype`: true/false, an integer (in the
+ * type's own unit for the time types), a number, text, YYYY-MM-DD or
+ * YYYY-MM-DDTHH:MM:SS[.fraction]. */
+static int parse_value(uint32_t softdatatype, const char *text, s7commplus_value *value) {
+    memset(value, 0, sizeof *value);
+    char *end;
+    switch (softdatatype) {
+    case S7COMMPLUS_SDT_BOOL:
+    case S7COMMPLUS_SDT_BBOOL:
+        if (strcmp(text, "true") != 0 && strcmp(text, "false") != 0) break;
+        value->kind = S7COMMPLUS_VALUE_BOOL;
+        value->as.boolean = text[0] == 't';
+        return 1;
+    case S7COMMPLUS_SDT_REAL:
+    case S7COMMPLUS_SDT_LREAL:
+        value->kind = S7COMMPLUS_VALUE_FLOAT;
+        value->as.real = strtod(text, &end);
+        return *text != '\0' && *end == '\0';
+    case S7COMMPLUS_SDT_CHAR:
+    case S7COMMPLUS_SDT_WCHAR:
+    case S7COMMPLUS_SDT_STRING:
+    case S7COMMPLUS_SDT_WSTRING:
+        value->kind = S7COMMPLUS_VALUE_STRING;
+        value->text = (char *)(uintptr_t)text;
+        return 1;
+    case S7COMMPLUS_SDT_DATE: {
+        int year;
+        unsigned month, day;
+        char extra;
+        if (sscanf(text, "%d-%u-%u%c", &year, &month, &day, &extra) != 3 || month > 12 || day > 31) return 0;
+        value->kind = S7COMMPLUS_VALUE_DATE;
+        value->as.datetime.year = year;
+        value->as.datetime.month = (uint8_t)month;
+        value->as.datetime.day = (uint8_t)day;
+        return 1;
+    }
+    case S7COMMPLUS_SDT_DATE_AND_TIME:
+    case S7COMMPLUS_SDT_LDT: {
+        int year;
+        unsigned month, day, hour, minute, second;
+        int used = 0;
+        if (sscanf(text, "%d-%u-%uT%u:%u:%u%n", &year, &month, &day, &hour, &minute, &second, &used) != 6 ||
+            month > 12 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+            return 0;
+        }
+        uint32_t nanosecond = 0;
+        const char *fraction = text + used;
+        if (*fraction == '.') {
+            unsigned digits = 0;
+            for (fraction++; *fraction >= '0' && *fraction <= '9' && digits < 9; fraction++, digits++) {
+                nanosecond = nanosecond * 10 + (uint32_t)(*fraction - '0');
+            }
+            for (; digits < 9; digits++) nanosecond *= 10;
+        }
+        if (*fraction != '\0') return 0;
+        value->kind = S7COMMPLUS_VALUE_DATE_TIME;
+        value->as.datetime.year = year;
+        value->as.datetime.month = (uint8_t)month;
+        value->as.datetime.day = (uint8_t)day;
+        value->as.datetime.hour = (uint8_t)hour;
+        value->as.datetime.minute = (uint8_t)minute;
+        value->as.datetime.second = (uint8_t)second;
+        value->as.datetime.nanosecond = nanosecond;
+        return 1;
+    }
+    default:
+        break;
+    }
+    if (*text == '-') {
+        value->kind = S7COMMPLUS_VALUE_INT;
+        value->as.integer = strtoll(text, &end, 0);
+    } else {
+        value->kind = S7COMMPLUS_VALUE_UINT;
+        value->as.unsigned_integer = strtoull(text, &end, 0);
+    }
+    return *text != '\0' && *end == '\0';
 }
 
 static int parse_hex(const char *text, uint8_t **out, size_t *size) {
@@ -414,6 +530,44 @@ static int run(s7commplus_client *client, int argc, char **argv) {
         if (status != S7COMMPLUS_OK) return failure(client, status);
         print_hex(value, size);
         s7commplus_free(value);
+        return 0;
+    }
+    if (strcmp(command, "read-tag") == 0 && argc == 2) {
+        uint8_t *data;
+        size_t size;
+        status = s7commplus_read_tag(client, argv[1], &data, &size);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        print_hex(data, size);
+        s7commplus_free(data);
+        return 0;
+    }
+    if (strcmp(command, "write-tag") == 0 && argc == 3) {
+        uint8_t *data;
+        size_t size;
+        if (!parse_hex(argv[2], &data, &size)) return usage();
+        status = s7commplus_write_tag(client, argv[1], data, size);
+        free(data);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        puts("ok");
+        return 0;
+    }
+    if (strcmp(command, "read-value") == 0 && argc == 2) {
+        s7commplus_value value;
+        status = s7commplus_read_value(client, argv[1], &value);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        print_value(&value);
+        s7commplus_value_clear(&value);
+        return 0;
+    }
+    if (strcmp(command, "write-value") == 0 && argc == 3) {
+        const s7commplus_variable *tag;
+        status = s7commplus_resolve_tag(client, argv[1], &tag);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        s7commplus_value value;
+        if (!parse_value(tag->softdatatype, argv[2], &value)) return usage();
+        status = s7commplus_write_value(client, argv[1], &value);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        puts("ok");
         return 0;
     }
     if (strcmp(command, "write-symbolic") == 0 && argc == 5) {
