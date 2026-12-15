@@ -3,7 +3,7 @@
  * Type information: the vartype and varname lists of the OMS type-info objects, the
  * software datatypes, and the flat list of tags browse() builds from them.
  *
- * Follows the Python reference (gijzelaerr/s7commplus typeinfo.py) and lean-s7commplus
+ * Follows the Python reference (gijzelaerr/s7commplus typeinfo.py) and s7commplus-lean
  * (TypeInfo.lean), whose decoders the conformance corpus checks (kinds vartypes and
  * varnames). */
 #ifndef S7COMMPLUS_TYPEINFO_H

@@ -1,4 +1,4 @@
-/* Internal: attribute values and object trees as lean-s7commplus decodes them
+/* Internal: attribute values and object trees as s7commplus-lean decodes them
  * (LeanS7CommPlus/Tree.lean), for notifications, alarms and alarm explores.
  *
  * A value is a scalar PValue (flags 0x00 or 0x80), a fixed-size array (flags 0x10 or 0x90)

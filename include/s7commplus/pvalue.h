@@ -2,7 +2,7 @@
  * @file
  * Typed values (PValues): a flags byte, a datatype byte and the value.
  *
- * s7commplus_pvalue_decode follows lean-s7commplus (LeanS7CommPlus/PValue.lean): a scalar
+ * s7commplus_pvalue_decode follows s7commplus-lean (LeanS7CommPlus/PValue.lean): a scalar
  * with flags 0x00 or 0x80, the fixed-width types big-endian, the integer types marked VLQ
  * there as VLQs, BLOBs (root id 0 or 1, or a type-safe BLOB with root id 2 or more, an
  * eight-byte header and flags 0x02, 0x03 or 0x83) and WSTRINGs. Arrays and structs are

@@ -18,7 +18,7 @@ family 01 and of family 00, whole and in 8-byte fragments (the emulator then cha
 fragments' HMACs), with the V1 password legitimation, a renewal and a PLC that names only
 its key family. The emulator cannot open the blob, so it holds the session key derived
 from a fixed key2 and challenge, and the CLI is given that key2 (--test-key2), as
-lean-s7commplus integration/sessionkey_emulator.py does.
+s7commplus-lean integration/sessionkey_emulator.py does.
 """
 
 from __future__ import annotations
@@ -923,7 +923,7 @@ KEY2_FLAGS = ["--test-key2", KEY2.hex()]
 
 class SessionKeyServer(Server):
     """The emulator in SessionKey mode, with the ServerSessionVersion struct id as a 4-byte
-    word as a real CPU 1214C writes it (lean-s7commplus integration/sessionkey_emulator.py,
+    word as a real CPU 1214C writes it (s7commplus-lean integration/sessionkey_emulator.py,
     s7commplus#136 and #151)."""
 
     @staticmethod

@@ -39,7 +39,7 @@ this library with it.
 
 ## Testing
 
-- The decoders pass the [lean-s7commplus](https://github.com/gijzelaerr/lean-s7commplus)
+- The decoders pass the [s7commplus-lean](https://github.com/gijzelaerr/s7commplus-lean)
   conformance corpus for every kind listed in `CORPUS_KINDS`.
 - The client runs against the Python emulator on Linux, macOS and Windows: V1, TLS,
   password-protected PLCs of both exchanges, SessionKey sessions of both key families,

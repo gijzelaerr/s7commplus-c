@@ -1,4 +1,4 @@
-/* Decoder oracle for the lean-s7commplus conformance corpus: reads `KIND HEX` lines and
+/* Decoder oracle for the s7commplus-lean conformance corpus: reads `KIND HEX` lines and
  * answers `ok RESULT CONSUMED` or `err`, as DecodeMain.lean does. Kinds this library
  * does not decode yet answer `err`. */
 #include <inttypes.h>

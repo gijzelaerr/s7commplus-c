@@ -1,4 +1,4 @@
-// Decoder oracle for the lean-s7commplus conformance corpus, through the C++ wrapper:
+// Decoder oracle for the s7commplus-lean conformance corpus, through the C++ wrapper:
 // `KIND HEX` lines in, `ok RESULT CONSUMED` or `err` out, as DecodeMain.lean answers.
 #include <iostream>
 #include <optional>

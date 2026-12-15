@@ -2,7 +2,7 @@
  *
  * The layouts follow the Python reference (gijzelaerr/s7commplus: _session_core.py,
  * _handshake.py, client.py, codec.py), which cites thomas-v2/S7CommPlusDriver and the
- * Wireshark dissector for them, and lean-s7commplus where it models the same bytes. */
+ * Wireshark dissector for them, and s7commplus-lean where it models the same bytes. */
 #ifndef S7COMMPLUS_CODEC_H
 #define S7COMMPLUS_CODEC_H
 
