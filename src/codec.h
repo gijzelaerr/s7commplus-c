@@ -92,7 +92,7 @@ typedef struct s7cp_create_object_reply {
     uint32_t subscription_container_id;
     const uint8_t *session_version; /* the raw typed ServerSessionVersion, into the input */
     size_t session_version_size;
-    char public_key_fingerprint[20]; /* "FF:HHHHHHHHHHHHHHHH", or empty */
+    char public_key_fingerprint[20]; /* "FF:HHHHHHHHHHHHHHHH", "FF" (the family only), or empty */
     const uint8_t *challenge;
     size_t challenge_size;
     int has_role;
@@ -104,6 +104,8 @@ typedef struct s7cp_create_object_reply {
 s7commplus_status s7cp_parse_create_object_reply(const uint8_t *body, size_t size, s7cp_create_object_reply *reply);
 
 void s7cp_encode_object_qualifier(s7cp_buf *out, uint8_t protocol_version);
+/* A raw ServerSessionVersion with the device string (319) emptied, as the setup echoes it. */
+void s7cp_append_session_version_without_device(s7cp_buf *out, const uint8_t *raw, size_t size);
 /* An ItemAddress; returns its field count. */
 uint32_t s7cp_encode_item_address(s7cp_buf *out, uint32_t area, uint32_t sub_area, const uint32_t *lids,
                                   size_t lid_count, uint32_t symbol_crc);

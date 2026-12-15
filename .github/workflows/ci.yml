@@ -66,6 +66,9 @@ jobs:
           git clone --quiet https://github.com/gijzelaerr/s7commplus-python .s7commplus
           git -C .s7commplus checkout --quiet "$S7COMMPLUS_EMULATOR_PIN"
           python -m pip install ./.s7commplus
+      - name: The SessionKey known answers still match s7commplus
+        if: runner.os == 'Linux'
+        run: python integration/session_key_vectors.py --check
       - name: The C client and the C++ wrapper against the emulator
         run: |
           cli=$(find build -type f \( -name s7commplus-cli -o -name s7commplus-cli.exe \) | head -1)

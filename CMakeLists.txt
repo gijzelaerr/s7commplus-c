@@ -17,9 +17,11 @@ add_library(s7commplus
   src/client.c
   src/codec.c
   src/crypto.c
+  src/keyed.c
   src/legitimation.c
   src/notification.c
   src/pvalue.c
+  src/session_key.c
   src/status.c
   src/text.c
   src/tls_openssl.c
@@ -30,7 +32,7 @@ add_library(s7commplus
 target_include_directories(s7commplus PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_options(s7commplus PRIVATE ${S7COMMPLUS_C_WARNINGS})
 if(WIN32)
-  target_link_libraries(s7commplus PUBLIC ws2_32)
+  target_link_libraries(s7commplus PUBLIC ws2_32 bcrypt)
   target_compile_definitions(s7commplus PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN)
 endif()
 if(NOT S7COMMPLUS_TLS STREQUAL "OFF")
@@ -96,6 +98,10 @@ if(PROJECT_IS_TOP_LEVEL)
   target_link_libraries(test_notification PRIVATE s7commplus)
   target_include_directories(test_notification PRIVATE src)
   add_test(NAME notification COMMAND test_notification)
+  add_executable(test_session_key tests/test_session_key.c)
+  target_link_libraries(test_session_key PRIVATE s7commplus)
+  target_include_directories(test_session_key PRIVATE src)
+  add_test(NAME session_key COMMAND test_session_key ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/session_key_vectors.txt)
   if(S7COMMPLUS_CXX)
     add_executable(test_vlq_cpp tests/test_vlq_cpp.cpp)
     target_link_libraries(test_vlq_cpp PRIVATE s7commplus_cpp)

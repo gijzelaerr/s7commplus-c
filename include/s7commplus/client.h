@@ -37,8 +37,13 @@ typedef struct s7commplus_connect_options {
     const char *tls_cert_file;   /* PEM client certificate, with tls_key_file */
     const char *tls_key_file;
     const char *tls_cert_fingerprint; /* expected SHA-256 of the PLC certificate, hex (":", "-", " " allowed) */
-    const char *password;        /* over TLS: legitimate with it after connecting (s7commplus_client_authenticate) */
+    const char *password;        /* legitimate with it after connecting: over TLS, or with a V1 SessionKey */
     const char *username;        /* with password: a UMAC user of the new exchange; NULL or "" for the access-level password */
+    /* V1 SessionKey (S7-1200/1500 without TLS): the public key "FF:HHHHHHHHHHHHHHHH" to use
+     * when the PLC names only its key family; NULL tries the family's bundled keys. */
+    const char *session_key_fingerprint;
+    long session_key_renewal_ms; /* renew the SessionKey this often; 0: every 25 minutes, < 0: never */
+    const uint8_t *test_key2;    /* 24 bytes; emulator tests only: a fixed key2 instead of a random one */
 } s7commplus_connect_options;
 
 /* Fill `options` with the defaults; set at least `host`. */
@@ -50,6 +55,10 @@ void s7commplus_client_free(s7commplus_client *client);
 
 /* COTP connection, InitSSL and TLS when asked for, CreateObject and the session setup. */
 s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7commplus_connect_options *options);
+/* The public key of the V1 SessionKey in use ("FF:HHHHHHHHHHHHHHHH"), or NULL without one. */
+const char *s7commplus_client_session_key_fingerprint(const s7commplus_client *client);
+/* Renew the V1 SessionKey now (the client also does it by itself, see session_key_renewal_ms). */
+s7commplus_status s7commplus_client_renew_session_key(s7commplus_client *client);
 /* DeleteObject (best effort) and close. Safe to call when not connected. */
 void s7commplus_client_disconnect(s7commplus_client *client);
 
@@ -76,7 +85,10 @@ long s7commplus_client_protection_level(const s7commplus_client *client);
  * (NULL or "" for the access-level password) needs the new one. Nothing is sent when the
  * session already has full access or `password` is empty. The protection level read
  * afterwards must have dropped: S7COMMPLUS_ERR_AUTH when the PLC refused the password.
- * connect() calls this when its options carry a password and TLS is active. */
+ * connect() calls this when its options carry a password and TLS is active.
+ * In a V1 SessionKey session it runs the V1 legitimation (HarpoS7's LegitimateScheme:
+ * a second blob with the password's SHA-1) and S7COMMPLUS_ERR_AUTH means the PLC
+ * refused the password; connect() does that itself when its options carry a password. */
 s7commplus_status s7commplus_client_authenticate(s7commplus_client *client, const char *password,
                                                  const char *username);
 

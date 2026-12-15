@@ -3,12 +3,15 @@
  *   s7commplus-cli [OPTIONS] HOST PORT COMMAND [ARGS...]
  *
  * Options: --tls, --ca FILE, --cert FILE, --key FILE, --pin SHA256HEX, --timeout MS,
- *          --tsap NAME, --max-items N, --max-bytes N, --user NAME
- * The password to legitimate with after connecting (TLS only) comes from the
- * S7COMMPLUS_PASSWORD environment variable, so that it stays out of the process list.
+ *          --tsap NAME, --max-items N, --max-bytes N, --user NAME,
+ *          --session-key-fingerprint FF:HHHHHHHHHHHHHHHH (the public key of a V1 SessionKey PLC
+ *          that names only its key family), --test-key2 HEX (emulator tests only)
+ * The password to legitimate with after connecting (TLS or a V1 SessionKey session) comes
+ * from the S7COMMPLUS_PASSWORD environment variable, so that it stays out of the process list.
  * Commands:
  *   info                                   protocol version, session id, TLS, device,
- *                                          protection level
+ *                                          protection level, session key ("-" without)
+ *   renew                                  renew the V1 SessionKey now; prints "renewed"
  *   authenticate [USER]                    legitimate with each line of standard input
  *                                          as a password, in order; one line per
  *                                          attempt: "ok LEVEL" or "refused"
@@ -187,10 +190,17 @@ static int run(s7commplus_client *client, int argc, char **argv) {
     int ok = 1;
     s7commplus_status status;
     if (strcmp(command, "info") == 0 && argc == 1) {
-        printf("protocol V%d\nsession 0x%08x\ntls %s\ndevice %s\nprotection %ld\n",
+        const char *key = s7commplus_client_session_key_fingerprint(client);
+        printf("protocol V%d\nsession 0x%08x\ntls %s\ndevice %s\nprotection %ld\nsession-key %s\n",
                s7commplus_client_protocol_version(client), s7commplus_client_session_id(client),
                s7commplus_client_tls_active(client) ? "yes" : "no", s7commplus_client_device_string(client),
-               s7commplus_client_protection_level(client));
+               s7commplus_client_protection_level(client), key != NULL ? key : "-");
+        return 0;
+    }
+    if (strcmp(command, "renew") == 0 && argc == 1) {
+        status = s7commplus_client_renew_session_key(client);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        puts("renewed");
         return 0;
     }
     if ((strcmp(command, "objects") == 0 || strcmp(command, "datablocks") == 0) && argc == 1) {
@@ -509,6 +519,7 @@ int main(int argc, char **argv) {
     s7commplus_connect_options options;
     s7commplus_connect_options_init(&options);
     size_t max_items = 50, max_bytes = 900;
+    uint8_t test_key2[24];
     int index = 1, ok = 1;
     for (; index < argc && strncmp(argv[index], "--", 2) == 0; index++) {
         const char *option = argv[index];
@@ -527,7 +538,16 @@ int main(int argc, char **argv) {
         else if (strcmp(option, "--max-items") == 0) max_items = (size_t)number(value, &ok);
         else if (strcmp(option, "--max-bytes") == 0) max_bytes = (size_t)number(value, &ok);
         else if (strcmp(option, "--user") == 0) options.username = value;
-        else return usage();
+        else if (strcmp(option, "--session-key-fingerprint") == 0) options.session_key_fingerprint = value;
+        else if (strcmp(option, "--test-key2") == 0) {
+            if (strlen(value) != 48) return usage();
+            for (int i = 0; i < 24; i++) {
+                unsigned byte;
+                if (sscanf(value + 2 * i, "%2x", &byte) != 1) return usage();
+                test_key2[i] = (uint8_t)byte;
+            }
+            options.test_key2 = test_key2;
+        } else return usage();
     }
     if (!ok || argc - index < 3) return usage();
     options.host = argv[index];
