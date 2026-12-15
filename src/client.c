@@ -26,6 +26,7 @@
 #define MAX_QUEUED_FRAMES 1024u
 #define DEFAULT_SESSION_KEY_RENEWAL_MS (25 * 60 * 1000)
 #define MAX_BLOB_DRAWS 8
+#define AUTO_RECONNECT_MIN_INTERVAL_MS 1000
 
 /* Frames (from the opcode) kept for later. */
 typedef struct frame_queue {
@@ -35,8 +36,18 @@ typedef struct frame_queue {
     size_t overflows;
 } frame_queue;
 
+/* What a data subscription was created with, to create it again after a reconnect. */
+typedef struct subscription_spec {
+    uint32_t id;
+    s7commplus_subscription_item *items;
+    size_t count;
+    uint32_t *lids; /* every item's LIDs; items[i].lids point into it */
+    s7commplus_subscription_options options;
+} subscription_spec;
+
 typedef struct data_subscription {
     uint32_t id;
+    subscription_spec spec;
     uint8_t change_counter;
     int credit_limit;
     unsigned credit_step;
@@ -109,6 +120,18 @@ struct s7commplus_client {
     int probe_family;       /* the family a PLC named without a key id, else -1 */
     int awaiting_key_setup; /* the session setup with a SecurityKey is under way */
     s7cp_buf last_raw_reply; /* the last reply payload before its IntegrityId was removed */
+    /* Reconnecting: the options of the last successful connect (strings owned). */
+    int has_saved_options;
+    s7commplus_connect_options saved_options;
+    uint8_t saved_test_key2[24];
+    int auto_reconnect;
+    int retrying; /* an auto-reconnecting read is running */
+    int has_last_auto_reconnect;
+    int64_t last_auto_reconnect_ms;
+    uint64_t generation;
+    subscription_spec *lost; /* data subscriptions of an ended session, for resubscribe */
+    size_t lost_count;
+    int alarms_lost; /* an ended session had alarm subscriptions */
 };
 
 static s7commplus_status fail(s7commplus_client *client, s7commplus_status status, const char *format, ...) {
@@ -187,15 +210,77 @@ static int frame_queue_pop(frame_queue *queue, s7cp_buf *frame) {
     return 1;
 }
 
+static void spec_free(subscription_spec *spec) {
+    free(spec->items);
+    free(spec->lids);
+    memset(spec, 0, sizeof *spec);
+}
+
+static int spec_copy(subscription_spec *spec, const s7commplus_subscription_item *items, size_t count,
+                     const s7commplus_subscription_options *options) {
+    memset(spec, 0, sizeof *spec);
+    size_t lid_total = 0;
+    for (size_t index = 0; index < count; index++) lid_total += items[index].lid_count;
+    spec->items = malloc(count * sizeof *spec->items);
+    spec->lids = malloc((lid_total > 0 ? lid_total : 1) * sizeof *spec->lids);
+    if (spec->items == NULL || spec->lids == NULL) {
+        spec_free(spec);
+        return 0;
+    }
+    size_t at = 0;
+    for (size_t index = 0; index < count; index++) {
+        spec->items[index] = items[index];
+        memcpy(spec->lids + at, items[index].lids, items[index].lid_count * sizeof *spec->lids);
+        spec->items[index].lids = spec->lids + at;
+        at += items[index].lid_count;
+    }
+    spec->count = count;
+    spec->options = *options;
+    return 1;
+}
+
+static void forget_lost(s7commplus_client *client) {
+    for (size_t index = 0; index < client->lost_count; index++) spec_free(&client->lost[index]);
+    free(client->lost);
+    client->lost = NULL;
+    client->lost_count = 0;
+}
+
+/* Remember a subscription of an ended session (taking its spec); one with the same id is replaced. */
+static void keep_lost(s7commplus_client *client, subscription_spec *spec) {
+    for (size_t index = 0; index < client->lost_count; index++) {
+        if (client->lost[index].id == spec->id) {
+            spec_free(&client->lost[index]);
+            client->lost[index] = *spec;
+            memset(spec, 0, sizeof *spec);
+            return;
+        }
+    }
+    subscription_spec *grown = realloc(client->lost, (client->lost_count + 1) * sizeof *grown);
+    if (grown == NULL) {
+        spec_free(spec);
+        return;
+    }
+    client->lost = grown;
+    client->lost[client->lost_count++] = *spec;
+    memset(spec, 0, sizeof *spec);
+}
+
 static void free_subscription(data_subscription *subscription) {
     for (size_t index = 0; index < subscription->queued; index++) s7commplus_notification_free(subscription->queue[index]);
     free(subscription->queue);
+    spec_free(&subscription->spec);
 }
 
 static void clear_subscriptions(s7commplus_client *client) {
     frame_queue_clear(&client->notifications);
     frame_queue_clear(&client->alarm_notifications);
-    for (size_t index = 0; index < client->subscription_count; index++) free_subscription(&client->subscriptions[index]);
+    for (size_t index = 0; index < client->subscription_count; index++) {
+        data_subscription *subscription = &client->subscriptions[index];
+        if (subscription->spec.items != NULL) keep_lost(client, &subscription->spec);
+        free_subscription(subscription);
+    }
+    if (client->alarm_count > 0) client->alarms_lost = 1;
     free(client->subscriptions);
     client->subscriptions = NULL;
     client->subscription_count = 0;
@@ -1169,8 +1254,10 @@ done:
     return status;
 }
 
+static void close_session(s7commplus_client *client);
+
 static s7commplus_status connect_once(s7commplus_client *client, const s7commplus_connect_options *options) {
-    s7commplus_client_disconnect(client);
+    close_session(client);
     client->error[0] = '\0';
     client->last_return_value = 0;
     client->probe_family = -1;
@@ -1202,7 +1289,7 @@ static s7commplus_status connect_once(s7commplus_client *client, const s7commplu
     return S7COMMPLUS_OK;
 }
 
-s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7commplus_connect_options *options) {
+static s7commplus_status connect_with(s7commplus_client *client, const s7commplus_connect_options *options) {
     if (options == NULL || options->host == NULL || options->host[0] == '\0') return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no host given");
     if (options->session_key_fingerprint != NULL) {
         int family;
@@ -1232,7 +1319,204 @@ s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7c
     return status;
 }
 
+static char *copy_string(const char *text, int *failed) {
+    if (text == NULL) return NULL;
+    size_t size = strlen(text) + 1;
+    char *copy = malloc(size);
+    if (copy == NULL) *failed = 1;
+    else memcpy(copy, text, size);
+    return copy;
+}
+
+static void free_string(const char *text) {
+    if (text == NULL) return;
+    char *owned = (char *)(uintptr_t)text;
+    s7cp_wipe(owned, strlen(owned));
+    free(owned);
+}
+
+static void free_options(s7commplus_connect_options *options) {
+    free_string(options->host);
+    free_string(options->remote_tsap);
+    free_string(options->tls_ca_file);
+    free_string(options->tls_cert_file);
+    free_string(options->tls_key_file);
+    free_string(options->tls_cert_fingerprint);
+    free_string(options->password);
+    free_string(options->username);
+    free_string(options->session_key_fingerprint);
+    memset(options, 0, sizeof *options);
+}
+
+static void forget_options(s7commplus_client *client) {
+    free_options(&client->saved_options);
+    s7cp_wipe(client->saved_test_key2, sizeof client->saved_test_key2);
+    client->has_saved_options = 0;
+}
+
+/* Keep a copy of `options` for reconnect(); 0 when out of memory. */
+static int save_options(s7commplus_client *client, const s7commplus_connect_options *options) {
+    s7commplus_connect_options copy = *options;
+    int failed = 0;
+    copy.host = copy_string(options->host, &failed);
+    copy.remote_tsap = copy_string(options->remote_tsap, &failed);
+    copy.tls_ca_file = copy_string(options->tls_ca_file, &failed);
+    copy.tls_cert_file = copy_string(options->tls_cert_file, &failed);
+    copy.tls_key_file = copy_string(options->tls_key_file, &failed);
+    copy.tls_cert_fingerprint = copy_string(options->tls_cert_fingerprint, &failed);
+    copy.password = copy_string(options->password, &failed);
+    copy.username = copy_string(options->username, &failed);
+    copy.session_key_fingerprint = copy_string(options->session_key_fingerprint, &failed);
+    if (failed) {
+        free_options(&copy);
+        return 0;
+    }
+    uint8_t key2[sizeof client->saved_test_key2];
+    if (options->test_key2 != NULL) memcpy(key2, options->test_key2, sizeof key2);
+    forget_options(client);
+    client->saved_options = copy;
+    if (options->test_key2 != NULL) {
+        memcpy(client->saved_test_key2, key2, sizeof key2);
+        client->saved_options.test_key2 = client->saved_test_key2;
+    }
+    s7cp_wipe(key2, sizeof key2);
+    client->has_saved_options = 1;
+    return 1;
+}
+
+s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7commplus_connect_options *options) {
+    s7commplus_status status = connect_with(client, options);
+    if (status != S7COMMPLUS_OK) return status;
+    if (!save_options(client, options)) {
+        close_session(client);
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
+    client->auto_reconnect = options->auto_reconnect != 0;
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_client_reconnect(s7commplus_client *client) {
+    if (!client->has_saved_options) {
+        return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected: connect() was never called, or disconnect() ended it");
+    }
+    s7commplus_status status = connect_with(client, &client->saved_options);
+    if (status != S7COMMPLUS_OK) return status;
+    client->alarms_lost = 0;
+    client->generation++;
+    return S7COMMPLUS_OK;
+}
+
+/* Reconnect for the retry of an auto-reconnecting read that ended with `*status`; 1 to retry. */
+static int recover_dropped_connection(s7commplus_client *client, s7commplus_status *status) {
+    if (*status != S7COMMPLUS_ERR_IO && *status != S7COMMPLUS_ERR_CLOSED && *status != S7COMMPLUS_ERR_NOT_CONNECTED) {
+        return 0;
+    }
+    if (!client->has_saved_options) return 0;
+    if (client->subscription_count > 0 || client->lost_count > 0 || client->alarm_count > 0 || client->alarms_lost) {
+        fail(client, *status,
+             "connection lost while data or alarm subscriptions depend on the session; auto-reconnect does not "
+             "rebuild it silently: call reconnect(), then resubscribe() (or forget_lost_subscriptions()) and "
+             "create alarm subscriptions again");
+        return 0;
+    }
+    int64_t now = s7cp_now_ms();
+    if (client->has_last_auto_reconnect && now - client->last_auto_reconnect_ms < AUTO_RECONNECT_MIN_INTERVAL_MS) return 0;
+    *status = s7commplus_client_reconnect(client);
+    client->has_last_auto_reconnect = 1;
+    client->last_auto_reconnect_ms = s7cp_now_ms();
+    return *status == S7COMMPLUS_OK;
+}
+
+/* Starts an auto-reconnecting read: 1 when this call is the outermost one and must run
+ * the read through RETRY_READ, 0 when the read just runs. */
+static int retry_begin(s7commplus_client *client) {
+    if (!client->auto_reconnect || client->retrying) return 0;
+    client->retrying = 1;
+    return 1;
+}
+
+/* At the top of a read that auto-reconnect retries: runs `call` (the function itself, which
+ * then runs its body), and once more on a new session when it lost the connection. */
+#define RETRY_READ(client, call)                                                                                     \
+    do {                                                                                                             \
+        if (retry_begin(client)) {                                                                                   \
+            s7commplus_status retry_status_ = (call);                                                                \
+            if (recover_dropped_connection((client), &retry_status_)) retry_status_ = (call);                        \
+            (client)->retrying = 0;                                                                                  \
+            return retry_status_;                                                                                    \
+        }                                                                                                            \
+    } while (0)
+
+void s7commplus_client_set_auto_reconnect(s7commplus_client *client, int enabled) {
+    client->auto_reconnect = enabled != 0;
+}
+
+int s7commplus_client_auto_reconnect(const s7commplus_client *client) {
+    return client->auto_reconnect;
+}
+
+uint64_t s7commplus_client_connection_generation(const s7commplus_client *client) {
+    return client->generation;
+}
+
+size_t s7commplus_client_lost_subscriptions(const s7commplus_client *client, uint32_t *ids, size_t capacity) {
+    for (size_t index = 0; ids != NULL && index < client->lost_count && index < capacity; index++) {
+        ids[index] = client->lost[index].id;
+    }
+    return client->lost_count;
+}
+
+void s7commplus_client_forget_lost_subscriptions(s7commplus_client *client) {
+    forget_lost(client);
+}
+
+s7commplus_status s7commplus_client_resubscribe(s7commplus_client *client, s7commplus_restored_subscription **results,
+                                                size_t *count) {
+    if (results == NULL || count == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no result pointers given");
+    *results = NULL;
+    *count = 0;
+    if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+    size_t lost_count = client->lost_count;
+    if (lost_count == 0) return S7COMMPLUS_OK;
+    s7commplus_restored_subscription *outcome = calloc(lost_count, sizeof *outcome);
+    if (outcome == NULL) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    subscription_spec *lost = client->lost;
+    client->lost = NULL;
+    client->lost_count = 0;
+    s7commplus_status first_failure = S7COMMPLUS_OK;
+    char first_error[sizeof client->error] = "";
+    for (size_t index = 0; index < lost_count; index++) {
+        subscription_spec *spec = &lost[index];
+        outcome[index].old_id = spec->id;
+        outcome[index].status = s7commplus_client_create_subscription(client, spec->items, spec->count, &spec->options,
+                                                                      &outcome[index].new_id);
+        if (outcome[index].status == S7COMMPLUS_OK) {
+            spec_free(spec);
+            continue;
+        }
+        if (first_failure == S7COMMPLUS_OK) {
+            first_failure = outcome[index].status;
+            memcpy(first_error, client->error, sizeof first_error);
+        }
+        keep_lost(client, spec); /* stays pending for another try */
+    }
+    free(lost);
+    *results = outcome;
+    *count = lost_count;
+    if (first_failure != S7COMMPLUS_OK) memcpy(client->error, first_error, sizeof client->error);
+    return first_failure;
+}
+
 void s7commplus_client_disconnect(s7commplus_client *client) {
+    close_session(client);
+    forget_options(client);
+    forget_lost(client);
+    client->alarms_lost = 0;
+    client->has_last_auto_reconnect = 0;
+    s7commplus_invalidate_tag_catalog(client);
+}
+
+static void close_session(s7commplus_client *client) {
     if (client->session_ready && client->transport.connected) {
         s7cp_buf data, frame;
         s7cp_buf_init(&data);
@@ -1325,6 +1609,7 @@ static size_t read_payload_size(void *context, size_t first, size_t count) {
 }
 
 s7commplus_status s7commplus_db_read_multi(s7commplus_client *client, s7commplus_db_item *items, size_t count) {
+    RETRY_READ(client, s7commplus_db_read_multi(client, items, count));
     if (count == 0) return S7COMMPLUS_OK;
     if (items == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no items");
     s7cp_address *addresses = calloc(count, sizeof *addresses);
@@ -1463,6 +1748,7 @@ s7commplus_status s7commplus_db_write_multi(s7commplus_client *client, s7commplu
 }
 
 s7commplus_status s7commplus_db_read(s7commplus_client *client, uint16_t db, uint32_t start, uint8_t *out, size_t size) {
+    RETRY_READ(client, s7commplus_db_read(client, db, start, out, size));
     s7commplus_db_item item = {db, start, out, size, 0, 0};
     s7commplus_status status = s7commplus_db_read_multi(client, &item, 1);
     if (status == S7COMMPLUS_ERR_PLC) {
@@ -1526,6 +1812,7 @@ static void area_address(s7cp_address *address, uint32_t area, uint32_t start, s
 
 s7commplus_status s7commplus_area_read(s7commplus_client *client, uint32_t area, uint32_t start, uint8_t *out,
                                        size_t size) {
+    RETRY_READ(client, s7commplus_area_read(client, area, start, out, size));
     s7cp_address address;
     s7cp_buf value;
     area_address(&address, area, start, size);
@@ -1568,6 +1855,7 @@ static s7commplus_status symbol_address(s7commplus_client *client, const s7commp
 
 s7commplus_status s7commplus_read_symbolic(s7commplus_client *client, const s7commplus_symbol_address *symbol,
                                            uint8_t **value, size_t *size) {
+    RETRY_READ(client, s7commplus_read_symbolic(client, symbol, value, size));
     s7cp_address address;
     S7CP_TRY(symbol_address(client, symbol, &address));
     s7cp_buf result;
@@ -1683,7 +1971,23 @@ static s7commplus_status type_info_rid(s7commplus_client *client, uint32_t rid, 
     return status == S7COMMPLUS_ERR_PLC ? S7COMMPLUS_OK : status;
 }
 
+/* A step of a multi-request flow (browse) that lost the connection: some firmware (S7-1200
+ * V4.1) resets it after the first symbolic read of a session, so reconnect and retry the step,
+ * once, as the reference's _with_reconnect does; 1 to retry. */
+static int reconnect_for_next_step(s7commplus_client *client, s7commplus_status *status) {
+    if (*status != S7COMMPLUS_ERR_IO && *status != S7COMMPLUS_ERR_CLOSED && *status != S7COMMPLUS_ERR_NOT_CONNECTED) {
+        return 0;
+    }
+    if (!client->has_saved_options) return 0;
+    *status = s7commplus_client_reconnect(client);
+    /* Counts as an automatic attempt, so an auto-reconnecting browse does not try again at once. */
+    client->has_last_auto_reconnect = 1;
+    client->last_auto_reconnect_ms = s7cp_now_ms();
+    return *status == S7COMMPLUS_OK;
+}
+
 s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variable **variables, size_t *count) {
+    RETRY_READ(client, s7commplus_browse(client, variables, count));
     static const struct {
         const char *name;
         uint32_t access_rid, type_info_rid;
@@ -1708,6 +2012,7 @@ s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variab
         if (s7commplus_program_object_number(&blocks[i]) == 0 || blocks[i].rid == 0) continue;
         uint32_t rid;
         status = type_info_rid(client, blocks[i].rid, &rid);
+        if (reconnect_for_next_step(client, &status)) status = type_info_rid(client, blocks[i].rid, &rid);
         if (status != S7COMMPLUS_OK || rid == 0) continue;
         roots[root_count].name = blocks[i].name;
         roots[root_count].access_rid = blocks[i].rid;
@@ -1724,6 +2029,9 @@ s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variab
     size_t reply_size = 0;
     if (status == S7COMMPLUS_OK) {
         status = s7commplus_explore(client, ID_OMS_TYPE_INFO_CONTAINER, NULL, 0, &reply, &reply_size);
+        if (reconnect_for_next_step(client, &status)) {
+            status = s7commplus_explore(client, ID_OMS_TYPE_INFO_CONTAINER, NULL, 0, &reply, &reply_size);
+        }
     }
     if (status == S7COMMPLUS_OK) {
         status = s7commplus_build_variables(reply, reply_size, roots, root_count, variables, count);
@@ -1894,20 +2202,36 @@ s7commplus_status s7commplus_client_create_subscription(s7commplus_client *clien
                                      options->cycle_ms, options->credit_limit, values.data, values.size, value_count,
                                      count);
     s7cp_buf_free(&values);
+    subscription_spec spec;
+    if (!spec_copy(&spec, items, count, options)) {
+        s7cp_buf_free(&payload);
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
     uint32_t id = 0;
     s7commplus_status status = create_subscription_object(client, &payload, &id, "Subscription creation");
     s7cp_buf_free(&payload);
-    if (status != S7COMMPLUS_OK) return status;
+    if (status != S7COMMPLUS_OK) {
+        spec_free(&spec);
+        return status;
+    }
 
     client->subscription_change_counter = (uint8_t)(client->subscription_change_counter % 0xFF + 1);
     client->subscription_relation_id++;
     data_subscription *grown = realloc(client->subscriptions, (client->subscription_count + 1) * sizeof *grown);
-    if (grown == NULL) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    if (grown == NULL) {
+        spec_free(&spec);
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
     client->subscriptions = grown;
     data_subscription *subscription = &grown[client->subscription_count];
     memset(subscription, 0, sizeof *subscription);
     subscription->queue = calloc(options->queue_size, sizeof *subscription->queue);
-    if (subscription->queue == NULL) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    if (subscription->queue == NULL) {
+        spec_free(&spec);
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
+    spec.id = id;
+    subscription->spec = spec;
     subscription->id = id;
     subscription->change_counter = change_counter;
     subscription->credit_limit = options->credit_limit;
@@ -2293,6 +2617,7 @@ s7commplus_status s7commplus_client_read_alarms(s7commplus_client *client, const
 /* --- The CPU: operating state, clock and identification --- */
 
 s7commplus_status s7commplus_get_cpu_state(s7commplus_client *client, s7commplus_cpu_state *state) {
+    RETRY_READ(client, s7commplus_get_cpu_state(client, state));
     uint8_t *reply;
     size_t reply_size;
     S7CP_TRY(s7commplus_explore(client, S7CP_ID_CPU_EXEC_UNIT_RID, NULL, 0, &reply, &reply_size));
@@ -2383,6 +2708,7 @@ static s7commplus_status read_variable(s7commplus_client *client, uint32_t objec
 }
 
 s7commplus_status s7commplus_get_plc_time(s7commplus_client *client, uint64_t *nanoseconds) {
+    RETRY_READ(client, s7commplus_get_plc_time(client, nanoseconds));
     s7cp_buf reply;
     s7cp_buf_init(&reply);
     s7commplus_pvalue value;
@@ -2428,6 +2754,7 @@ void s7commplus_identification_clear(s7commplus_identification *identification) 
 }
 
 s7commplus_status s7commplus_read_identification(s7commplus_client *client, s7commplus_identification *identification) {
+    RETRY_READ(client, s7commplus_read_identification(client, identification));
     static const uint32_t records[] = {S7CP_ID_IM0_DATA, S7CP_ID_IM1_DATA, S7CP_ID_IM2_DATA, S7CP_ID_IM3_DATA};
     memset(identification, 0, sizeof *identification);
     s7cp_buf reply;
@@ -2639,6 +2966,7 @@ void s7commplus_tag_results_clear(s7commplus_tag_result *results, size_t count) 
 
 s7commplus_status s7commplus_read_tags(s7commplus_client *client, const char *const *names, size_t count,
                                        s7commplus_tag_result *results) {
+    RETRY_READ(client, s7commplus_read_tags(client, names, count, results));
     if (count == 0) return S7COMMPLUS_OK;
     if (names == NULL || results == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no names");
     memset(results, 0, count * sizeof *results);
@@ -2742,6 +3070,7 @@ s7commplus_status s7commplus_write_tags(s7commplus_client *client, const char *c
 }
 
 s7commplus_status s7commplus_read_tag(s7commplus_client *client, const char *name, uint8_t **data, size_t *size) {
+    RETRY_READ(client, s7commplus_read_tag(client, name, data, size));
     s7commplus_tag_result result;
     s7commplus_status status = s7commplus_read_tags(client, &name, 1, &result);
     if (status == S7COMMPLUS_ERR_PLC) client->last_return_value = result.error;
@@ -2759,6 +3088,7 @@ s7commplus_status s7commplus_write_tag(s7commplus_client *client, const char *na
 }
 
 s7commplus_status s7commplus_read_value(s7commplus_client *client, const char *name, s7commplus_value *value) {
+    RETRY_READ(client, s7commplus_read_value(client, name, value));
     const s7commplus_variable *tag;
     S7CP_TRY(s7commplus_resolve_tag(client, name, &tag));
     uint32_t softdatatype = tag->softdatatype;

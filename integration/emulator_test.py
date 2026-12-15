@@ -33,7 +33,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
+from typing import Any
 from pathlib import Path
 
 from s7commplus import Client, Server
@@ -76,8 +78,8 @@ def run_example(port: int, *extra: str) -> None:
     assert "CPU 6ES7 215-1AG40-0XB0, firmware V4.2.0, RUN" in result.stdout, result.stdout
 
 
-def make_server(version: int = ProtocolVersion.V1) -> Server:
-    server = Server(protocol_version=version)
+def make_server(version: int = ProtocolVersion.V1, **options: Any) -> Server:
+    server = Server(protocol_version=version, **options)
     server.register_raw_db(1, bytearray(range(64)))
     server.register_raw_db(2, bytearray(256))
     server.register_raw_db(3, bytearray(b"\xaa" * 16), read_only=True)
@@ -557,6 +559,94 @@ def case_subscriptions() -> None:
             server.stop()
 
 
+def check_reconnect(port: int, flags: list[str] | None = None) -> None:
+    """Auto-reconnect against a server that resets the connection after every GetMultiVariables
+    reply, as S7-1200 V4.1 does after a symbolic read. DB1 holds bytes 0..63."""
+    session = Session(port, ["--auto-reconnect", *(flags or [])])
+    try:
+        assert session.send("read 1 0 2") == ["0001"]
+        # The session is gone: the read reconnects and runs again, once.
+        assert session.send("read 1 2 2") == ["0203"]
+        # Within a second of that reconnect, auto-reconnect does not try again.
+        assert session.send("read 1 0 1") == ["error 1"]
+        time.sleep(1.1)
+        # A write is never retried: it may have been applied.
+        assert session.send("write 2 0 0102") == ["error 1"]
+        assert session.send("read 1 4 1") == ["04"]
+        assert session.send("reconnect") == ["generation 3"]
+        assert session.send("read 1 5 1") == ["05"]
+    finally:
+        session.close()
+
+
+def check_resubscribe(port: int, db: object, flags: list[str] | None = None) -> None:
+    """Subscriptions across a reset session. Symbolic DB1 holds an Int at 0; raw DB2 is readable."""
+    write = getattr(db, "write")
+    write(0, b"\x00\x05")
+    session = Session(port, ["--auto-reconnect", *(flags or [])])
+    try:
+        first = session.send("subscribe --cycle 20 8A0E0001.2=7")[0]
+        assert notification(session.send(f"receive {first} 3000")[0])[2] == {7: "0005"}
+        assert session.send("read 2 0 2") == ["0000"]  # then the reset
+        # A subscription depends on the session: auto-reconnect stands down.
+        assert session.send("read 2 0 2") == ["error 1"]
+        assert session.send("lost") == [f"1 {first}"]
+        assert session.send("reconnect") == ["generation 1"]
+        write(0, b"\x00\x06")
+        restored = session.send("resubscribe")[0].split()
+        assert restored[0] == "1" and restored[1].startswith(f"{first}="), restored
+        second = restored[1].split("=")[1]
+        assert session.send("lost") == ["0"]
+        # The restored subscription starts with the current value.
+        assert notification(session.send(f"receive {second} 3000")[0])[2] == {7: "0006"}
+        # Lost again, and forgotten: auto-reconnect works once nothing depends on the session.
+        assert session.send("read 2 0 2") == ["0000"]
+        assert session.send("reconnect") == ["generation 2"]
+        assert session.send("lost") == [f"1 {second}"]
+        assert session.send("forget-lost") == ["ok"]
+        assert session.send("lost") == ["0"]
+        assert session.send("read 2 0 2") == ["0000"]
+        time.sleep(1.1)
+        assert session.send("read 2 0 2") == ["0000"]
+        assert session.send("reconnect") == ["generation 4"]
+    finally:
+        errors = session.close()
+    assert "auto-reconnect does not rebuild" in errors, errors
+
+
+def case_reconnect() -> None:
+    server = make_server(rst_after_symbolic_read=True)
+    server.start(host="127.0.0.1", port=0)
+    try:
+        check_reconnect(server.port)
+    finally:
+        server.stop()
+    server = Server(rst_after_symbolic_read=True)
+    db = server.register_symbolic_db(1, bytearray(16), 0x90000001, b"", {(2,): ("Int", 0, 0)})
+    server.register_raw_db(2, bytearray(16))
+    server.start(host="127.0.0.1", port=0)
+    try:
+        check_resubscribe(server.port, db)
+    finally:
+        server.stop()
+    # A SessionKey session: the new session derives its key with the same key2 again.
+    server = session_key_server("01:BD426B091F08731A", rst_after_symbolic_read=True)
+    try:
+        check_reconnect(server.port, KEY2_FLAGS)
+    finally:
+        server.stop()
+    if not tls_available():
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        cert, key, _ = certificates(Path(directory))
+        server = make_server(ProtocolVersion.V2, rst_after_symbolic_read=True)
+        server.start(host="127.0.0.1", port=0, use_tls=True, tls_cert=cert, tls_key=key)
+        try:
+            check_reconnect(server.port, ["--tls", "--ca", cert])
+        finally:
+            server.stop()
+
+
 # The SessionKey emulator's challenge and the key2 the CLI uses instead of a random one.
 CHALLENGE = bytes(range(20))
 KEY2 = bytes(range(100, 124))
@@ -696,6 +786,7 @@ def main() -> int:
         ("tags", case_tags),
         ("subscriptions", case_subscriptions),
         ("V1 SessionKey", case_session_key),
+        ("reconnect", case_reconnect),
     ]
     if tls_available():
         cases.append(("V2 over TLS", case_v2_tls))

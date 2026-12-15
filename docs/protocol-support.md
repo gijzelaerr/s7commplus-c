@@ -29,7 +29,7 @@ this library with it.
 | Tag reads and writes by name, raw and typed, with a tag catalog | supported (structs and arrays: by their leaves) |
 | CPU state, RUN/STOP, PLC clock, identification (I&M0-3, module name) | supported |
 | Device info | not yet |
-| Reconnect, resubscribe, automatic reconnect | not yet |
+| Reconnect, resubscribe, automatic reconnect of reads | supported |
 | Block properties, `explore_xml`, TIA comments | not yet |
 | Subscription callbacks | not yet (poll with `receive_notification`) |
 | Block upload and download | not implemented (not in the Python client either) |
@@ -40,7 +40,8 @@ this library with it.
   conformance corpus for every kind listed in `CORPUS_KINDS`.
 - The client runs against the Python emulator on Linux, macOS and Windows: V1, TLS,
   password-protected PLCs of both exchanges, SessionKey sessions of both key families,
-  browsing (also with type information captured from an S7-1500) and subscriptions.
+  browsing (also with type information captured from an S7-1500), subscriptions, and
+  reconnects against an emulator that resets the connection after every read.
 - Alarms are tested against captured and reference-built frames, because the emulator
   refuses alarm subscriptions.
 - **Not yet tested against a real PLC.** Use an isolated, non-safety-critical controller.

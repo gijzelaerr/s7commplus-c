@@ -151,6 +151,28 @@ Notifications that arrive while a request waits for its reply are kept, and cred
 granted as the Python client does. `s7commplus_client_subscription_diagnostics()` counts
 queued, dropped and missed notifications.
 
+## Reconnecting
+
+`s7commplus_client_reconnect()` opens a new session with the options of the last
+connect, password included. Data subscriptions that were live when the session ended are
+kept: `s7commplus_client_resubscribe()` creates them again and maps each old id to its new
+one, and `s7commplus_client_forget_lost_subscriptions()` drops them. Alarm subscriptions
+must be created again, and notifications from the gap are lost.
+
+```c
+s7commplus_connect_options options;
+s7commplus_connect_options_init(&options);
+options.host = "192.168.0.1";
+options.auto_reconnect = 1;
+```
+
+With `auto_reconnect`, a read that finds the connection lost reconnects and runs once
+more; writes are never retried, because a lost write may have been applied. It stands down
+while subscriptions depend on the session, and tries at most once a second.
+`s7commplus_client_connection_generation()` counts the reconnects. Browsing reconnects
+between its steps by itself when the PLC resets the connection, as S7-1200 V4.1 does after
+a symbolic read.
+
 ## Alarms
 
 `s7commplus_client_create_alarm_subscription()` and
