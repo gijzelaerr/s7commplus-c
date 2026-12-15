@@ -347,11 +347,14 @@ typedef struct ti_object {
     size_t varname_count;
     struct ti_object *children;
     size_t child_count;
+    s7cp_buf modification_time; /* attribute 529, when the object has it */
+    int has_modification_time;
 } ti_object;
 
 static void free_object(ti_object *object) {
     for (size_t i = 0; i < object->child_count; i++) free_object(&object->children[i]);
     free(object->children);
+    s7cp_buf_free(&object->modification_time);
     free(object->vartypes);
     free(object->varnames);
 }
@@ -391,6 +394,12 @@ static s7commplus_status parse_object(s7cp_reader *reader, ti_object *object, un
                 size_t used = value.size < 4 ? value.size : 4;
                 for (size_t i = 0; i < used; i++) size = (size << 8) | value.data[i];
                 object->tcom_size = size;
+            }
+            if (status == S7COMMPLUS_OK && id == S7CP_ID_TYPE_MODIFICATION_TIME) {
+                s7cp_buf_clear(&object->modification_time);
+                s7cp_buf_append(&object->modification_time, value.data, value.size);
+                if (object->modification_time.failed) status = S7COMMPLUS_ERR_NO_MEMORY;
+                object->has_modification_time = 1;
             }
         } else if (tag == 0xab || tag == 0xac) {
             reader->offset++;
@@ -693,11 +702,56 @@ void s7commplus_variables_free(s7commplus_variable *variables, size_t count) {
     free(variables);
 }
 
+void s7cp_type_times_free(s7cp_type_time *times, size_t count) {
+    for (size_t i = 0; i < count; i++) free(times[i].time);
+    free(times);
+}
+
+/* Each root's type-info RID with its modification time, where the container reports one
+ * (s7commplus _type_info_times). */
+static s7commplus_status collect_times(const ti_object *container, const s7commplus_type_root *roots, size_t root_count,
+                                       s7cp_type_time **times, size_t *time_count) {
+    s7cp_type_time *out = calloc(container->child_count + 1, sizeof *out);
+    if (out == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
+    size_t used = 0;
+    for (size_t i = 0; i < container->child_count; i++) {
+        const ti_object *type = &container->children[i];
+        if (!type->has_modification_time) continue;
+        int is_root = 0;
+        for (size_t r = 0; r < root_count && !is_root; r++) is_root = roots[r].type_info_rid == type->relation_id;
+        int seen = 0;
+        for (size_t k = 0; k < used && !seen; k++) seen = out[k].rid == type->relation_id;
+        if (!is_root || seen) continue;
+        out[used].rid = type->relation_id;
+        out[used].size = type->modification_time.size;
+        out[used].time = malloc(out[used].size > 0 ? out[used].size : 1);
+        if (out[used].time == NULL) {
+            s7cp_type_times_free(out, used);
+            return S7COMMPLUS_ERR_NO_MEMORY;
+        }
+        if (out[used].size > 0) memcpy(out[used].time, type->modification_time.data, out[used].size);
+        used++;
+    }
+    *times = out;
+    *time_count = used;
+    return S7COMMPLUS_OK;
+}
+
 s7commplus_status s7commplus_build_variables(const uint8_t *explore_reply, size_t size,
                                              const s7commplus_type_root *roots, size_t root_count,
                                              s7commplus_variable **variables, size_t *count) {
+    return s7cp_build_variables_timed(explore_reply, size, roots, root_count, variables, count, NULL, NULL);
+}
+
+s7commplus_status s7cp_build_variables_timed(const uint8_t *explore_reply, size_t size, const s7commplus_type_root *roots,
+                                             size_t root_count, s7commplus_variable **variables, size_t *count,
+                                             s7cp_type_time **times, size_t *time_count) {
     *variables = NULL;
     *count = 0;
+    if (times != NULL) {
+        *times = NULL;
+        *time_count = 0;
+    }
     s7cp_reader reader = s7cp_reader_make(explore_reply, size);
     uint32_t return_value;
     S7CP_TRY(s7cp_read_vlq_u32(&reader, &return_value));
@@ -737,6 +791,7 @@ s7commplus_status s7commplus_build_variables(const uint8_t *explore_reply, size_
             append_hex(&w.access, roots[i].access_rid);
             walk_members(&w, type, 0, 0, 0);
         }
+        if (w.status == S7COMMPLUS_OK && times != NULL) w.status = collect_times(container, roots, root_count, times, time_count);
     }
     for (size_t i = 0; i < object_count; i++) free_object(&objects[i]);
     free(objects);
@@ -750,6 +805,60 @@ s7commplus_status s7commplus_build_variables(const uint8_t *explore_reply, size_
     *variables = w.out;
     *count = w.out_count;
     return S7COMMPLUS_OK;
+}
+
+#define MAX_OBJECT_START_CANDIDATES 8u
+
+static const ti_object *find_object(const ti_object *objects, size_t count, uint32_t relation_id) {
+    for (size_t i = 0; i < count; i++) {
+        if (objects[i].relation_id == relation_id && objects[i].has_modification_time) return &objects[i];
+        const ti_object *found = find_object(objects[i].children, objects[i].child_count, relation_id);
+        if (found != NULL) return found;
+    }
+    return NULL;
+}
+
+int s7cp_find_type_info_time(const uint8_t *payload, size_t size, uint32_t relation_id, s7cp_buf *time) {
+    s7cp_reader reader = s7cp_reader_make(payload, size);
+    uint32_t return_value;
+    if (s7cp_read_vlq_u32(&reader, &return_value) != S7COMMPLUS_OK || return_value != 0) return 0;
+    size_t offset = reader.offset;
+    /* Try the first object starts until one holds the object (find_object_attribute). */
+    for (unsigned candidate = 0; candidate < MAX_OBJECT_START_CANDIDATES; candidate++) {
+        while (offset < size && payload[offset] != S7CP_ELEMENT_START_OF_OBJECT) offset++;
+        if (offset >= size) break;
+        s7cp_reader list = s7cp_reader_make(payload, size);
+        list.offset = offset;
+        ti_object *objects = NULL;
+        size_t count = 0, capacity = 0;
+        s7commplus_status status = S7COMMPLUS_OK;
+        while (status == S7COMMPLUS_OK && s7cp_reader_left(&list) > 0 &&
+               list.data[list.offset] == S7CP_ELEMENT_START_OF_OBJECT) {
+            if (count == capacity) {
+                size_t grown = capacity ? 2 * capacity : 4;
+                ti_object *bigger = realloc(objects, grown * sizeof *bigger);
+                if (bigger == NULL) {
+                    status = S7COMMPLUS_ERR_NO_MEMORY;
+                    break;
+                }
+                objects = bigger, capacity = grown;
+            }
+            status = parse_object(&list, &objects[count], 0);
+            count++;
+        }
+        const ti_object *found = status == S7COMMPLUS_OK ? find_object(objects, count, relation_id) : NULL;
+        int ok = 0;
+        if (found != NULL) {
+            s7cp_buf_clear(time);
+            s7cp_buf_append(time, found->modification_time.data, found->modification_time.size);
+            ok = !time->failed;
+        }
+        for (size_t i = 0; i < count; i++) free_object(&objects[i]);
+        free(objects);
+        if (ok) return 1;
+        offset++;
+    }
+    return 0;
 }
 
 /* --- Program objects (s7commplus _parse_program_objects) --- */
