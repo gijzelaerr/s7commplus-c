@@ -1,5 +1,6 @@
 // The C++ wrapper without a PLC: errors become exceptions, PValues decode and encode.
 #include <cstdio>
+#include <map>
 #include <vector>
 
 #include "s7commplus/s7commplus.hpp"
@@ -54,6 +55,31 @@ int main() {
     CHECK(s7commplus::new_legitimation_response("secret", "", challenge, oms).size() == 48);
     const std::uint8_t level_reply[] = {0x00, 0x00, 0x04, 0x02};
     CHECK(s7commplus::decode_protection_level(level_reply, sizeof level_reply) == 2);
+
+    // Subscriptions: access sequences, and a notification with a value twice and an error.
+    auto item = s7commplus::SubscriptionItem::from_access_sequence("8A0E0007.A.2", 5);
+    CHECK(item.access_area == 0x8A0E0007u && item.lids == (std::vector<std::uint32_t>{0xA, 0x2}) && item.reference_id == 5);
+    try {
+        s7commplus::SubscriptionItem::from_access_sequence("8A0E0007");
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_ARGUMENT);
+    }
+    try {
+        client.create_subscription({item});
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+    const std::uint8_t frame[] = {0x33, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0x81, 0x02, 0x05,
+                                  0x92, 0, 0, 0, 7, 0x00, 0x02, 0x01, 0x13, 0, 0, 0, 2,
+                                  0x92, 0, 0, 0, 7, 0x00, 0x02, 0x02, 0x00};
+    auto notification = s7commplus::decode_notification(frame, sizeof frame);
+    CHECK(notification.consumed == sizeof frame);
+    CHECK(notification.value.subscription_id == 1 && notification.value.sequence_number == 130);
+    CHECK(notification.value.items.size() == 3);
+    CHECK(notification.value.values() == (std::map<std::uint32_t, std::vector<std::uint8_t>>{{7, {0x02}}}));
+    CHECK(notification.value.errors() == (std::map<std::uint32_t, std::uint8_t>{{2, 0x13}}));
 
     std::puts("client C++ tests passed");
     return 0;

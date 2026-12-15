@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "s7commplus/legitimation.hpp"
+#include "s7commplus/notification.hpp"
 #include "s7commplus/pvalue.hpp"
 #include "s7commplus/typeinfo.hpp"
 #include "s7commplus/vlq.hpp"
@@ -98,6 +99,49 @@ std::string answer(const std::string& line) {
                     static const char digits[] = "0123456789abcdef";
                     out << digits[byte >> 4] << digits[byte & 15];
                 }
+            }
+            out << ' ' << decoded.consumed;
+            return out.str();
+        }
+        if (kind == "notification") {
+            auto decoded = s7commplus::decode_notification(data.data(), data.size());
+            const auto& n = decoded.value;
+            std::ostringstream out;
+            out << "ok " << n.subscription_id << ':' << +n.credit_tick << ':' << n.sequence_number << ':';
+            if (n.timestamp_us) out << *n.timestamp_us;
+            else out << '-';
+            out << ':' << +n.change_counter << ':';
+            bool first = true;
+            for (const auto& [reference, value] : n.values()) {
+                out << (first ? "" : ",") << reference << '=';
+                first = false;
+                for (std::uint8_t byte : value) {
+                    static const char digits[] = "0123456789abcdef";
+                    out << digits[byte >> 4] << digits[byte & 15];
+                }
+            }
+            out << ':';
+            first = true;
+            for (const auto& [reference, status] : n.errors()) {
+                out << (first ? "" : ",") << reference << '=' << +status;
+                first = false;
+            }
+            out << ' ' << decoded.consumed;
+            return out.str();
+        }
+        if (kind == "alarm") {
+            auto decoded = s7commplus::decode_alarm_notification(data.data(), data.size());
+            if (decoded.consumed != data.size()) return "err";
+            const auto& n = decoded.value;
+            std::ostringstream out;
+            out << "ok " << n.subscription_id << ':' << +n.credit_tick << ':' << n.sequence_number << ':';
+            if (n.timestamp_us) out << *n.timestamp_us;
+            else out << '-';
+            out << ':' << +n.change_counter << ':';
+            for (std::size_t i = 0; i < n.alarms.size(); i++) {
+                const auto& a = n.alarms[i];
+                out << (i ? "," : "") << a.cpu_alarm_id << '/' << a.all_states_info << '/' << a.domain << '/'
+                    << a.message_type << '/' << a.sequence_counter;
             }
             out << ' ' << decoded.consumed;
             return out.str();

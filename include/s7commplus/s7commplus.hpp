@@ -3,6 +3,7 @@
 
 #include "s7commplus/client.hpp"
 #include "s7commplus/legitimation.hpp"
+#include "s7commplus/notification.hpp"
 #include "s7commplus/pvalue.hpp"
 #include "s7commplus/typeinfo.hpp"
 #include "s7commplus/vlq.hpp"

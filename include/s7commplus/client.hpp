@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "s7commplus/client.h"
+#include "s7commplus/notification.hpp"
 #include "s7commplus/pvalue.hpp"
 
 namespace s7commplus {
@@ -80,6 +81,34 @@ struct SymbolAddress {
     std::uint32_t access_area = 0;
     std::vector<std::uint32_t> lids;
     std::uint32_t symbol_crc = 0;
+};
+
+// One item of a data subscription: a browse access sequence's area and LIDs.
+struct SubscriptionItem {
+    std::uint32_t access_area = 0;
+    std::vector<std::uint32_t> lids;
+    std::optional<std::uint32_t> access_sub_area;  // default: DB value actual, or controller area
+    std::uint32_t symbol_crc = 0;
+    std::uint32_t reference_id = 0;  // 0: the item's 1-based position
+
+    // From an access sequence such as "8A0E0007.A.2".
+    static SubscriptionItem from_access_sequence(const std::string& text, std::uint32_t reference_id = 0) {
+        SubscriptionItem item;
+        std::uint32_t lids[64];
+        std::size_t count = 0;
+        s7commplus_status status = s7commplus_parse_access_sequence(text.c_str(), &item.access_area, lids, 64, &count);
+        if (status != S7COMMPLUS_OK) throw Error(status, "invalid access sequence: " + text);
+        item.lids.assign(lids, lids + count);
+        item.reference_id = reference_id;
+        return item;
+    }
+};
+
+struct SubscriptionOptions {
+    std::uint32_t cycle_ms = 100;
+    int credit_limit = 10;  // -1: unlimited
+    unsigned credit_step = 5;
+    std::size_t queue_size = 100;
 };
 
 class Client {
@@ -197,6 +226,71 @@ public:
                            std::vector<s7commplus_dimension>(v.dimensions, v.dimensions + v.dimension_count)});
         }
         s7commplus_variables_free(variables, count);
+        return out;
+    }
+
+    // Data subscriptions (experimental, as in the reference).
+    std::uint32_t create_subscription(const std::vector<SubscriptionItem>& items, const SubscriptionOptions& options = {}) {
+        std::vector<s7commplus_subscription_item> c(items.size());
+        for (std::size_t i = 0; i < items.size(); i++) {
+            c[i].access_area = items[i].access_area;
+            c[i].lids = items[i].lids.data();
+            c[i].lid_count = items[i].lids.size();
+            c[i].has_access_sub_area = items[i].access_sub_area.has_value() ? 1 : 0;
+            c[i].access_sub_area = items[i].access_sub_area.value_or(0);
+            c[i].symbol_crc = items[i].symbol_crc;
+            c[i].reference_id = items[i].reference_id;
+        }
+        s7commplus_subscription_options o{options.cycle_ms, options.credit_limit, options.credit_step, options.queue_size};
+        std::uint32_t id = 0;
+        check(s7commplus_client_create_subscription(get(), c.data(), c.size(), &o, &id));
+        return id;
+    }
+    void delete_subscription(std::uint32_t subscription_id) {
+        check(s7commplus_client_delete_subscription(get(), subscription_id));
+    }
+    // The next notification of `subscription_id` (0: any); throws Error with
+    // S7COMMPLUS_ERR_TIMEOUT when none came in time (negative: the connect timeout).
+    Notification receive_notification(std::uint32_t subscription_id = 0, int timeout_ms = -1) {
+        s7commplus_notification* n = nullptr;
+        check(s7commplus_client_receive_notification(get(), subscription_id, timeout_ms, &n));
+        Notification out = Notification::from(*n);
+        s7commplus_notification_free(n);
+        return out;
+    }
+    s7commplus_subscription_diagnostics subscription_diagnostics(std::uint32_t subscription_id) {
+        s7commplus_subscription_diagnostics d{};
+        check(s7commplus_client_subscription_diagnostics(get(), subscription_id, &d));
+        return d;
+    }
+
+    // Alarms. Empty language or domain lists mean every language or domain.
+    std::uint32_t create_alarm_subscription(const std::vector<std::uint32_t>& language_ids = {},
+                                            const std::vector<std::uint16_t>& domains = {}, int credit_limit = 10) {
+        std::uint32_t id = 0;
+        check(s7commplus_client_create_alarm_subscription(
+            get(), language_ids.empty() ? nullptr : language_ids.data(), language_ids.size(),
+            domains.empty() ? nullptr : domains.data(), domains.size(), credit_limit, &id));
+        return id;
+    }
+    void delete_alarm_subscription(std::uint32_t subscription_id) {
+        check(s7commplus_client_delete_alarm_subscription(get(), subscription_id));
+    }
+    AlarmNotification receive_alarm_notification(const std::vector<std::uint32_t>& language_ids = {}, int timeout_ms = -1) {
+        s7commplus_alarm_notification* n = nullptr;
+        check(s7commplus_client_receive_alarm_notification(get(), language_ids.empty() ? nullptr : language_ids.data(),
+                                                           language_ids.size(), timeout_ms, &n));
+        AlarmNotification out = AlarmNotification::from(*n);
+        s7commplus_alarm_notification_free(n);
+        return out;
+    }
+    std::vector<Alarm> read_alarms(const std::vector<std::uint32_t>& language_ids = {}) {
+        s7commplus_alarms* alarms = nullptr;
+        check(s7commplus_client_read_alarms(get(), language_ids.empty() ? nullptr : language_ids.data(),
+                                            language_ids.size(), &alarms));
+        std::vector<Alarm> out;
+        for (std::size_t i = 0; i < alarms->count; i++) out.push_back(Alarm::from(alarms->alarms[i]));
+        s7commplus_alarms_free(alarms);
         return out;
     }
 

@@ -4,6 +4,7 @@
 
 #include "s7commplus/client.h"
 #include "s7commplus/legitimation.h"
+#include "s7commplus/notification.h"
 #include "s7commplus/pvalue.h"
 #include "s7commplus/status.h"
 #include "s7commplus/typeinfo.h"

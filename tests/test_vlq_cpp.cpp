@@ -1,3 +1,5 @@
+/* The checks must run in release builds too. */
+#undef NDEBUG
 #include <cassert>
 #include <cstdint>
 #include <iostream>

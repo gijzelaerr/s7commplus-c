@@ -158,4 +158,18 @@ s7commplus_status s7cp_skip_value(s7cp_reader *reader);
 s7commplus_status s7cp_read_scalar_body(s7cp_reader *reader, uint8_t datatype, s7commplus_pvalue *value);
 s7commplus_status s7cp_read_blob_body(s7cp_reader *reader, s7commplus_pvalue *value);
 
+/* A data subscription CreateObject (subscription.build_subscription_request) around a
+ * reference list body: `references` holds `value_count - 3` encoded values for
+ * `item_count` items. The IntegrityId goes after the first 11 bytes. */
+void s7cp_encode_subscription_request(s7cp_buf *out, uint32_t container, uint32_t relation, uint8_t change_counter,
+                                      uint32_t cycle_ms, int credit_limit, const uint8_t *references,
+                                      size_t references_size, size_t value_count, size_t item_count);
+/* An alarm subscription CreateObject (alarm.build_alarm_subscription_request); `full` adds
+ * the domain filter and the text attributes. */
+void s7cp_encode_alarm_subscription_request(s7cp_buf *out, uint32_t container, int full, const uint32_t *language_ids,
+                                            size_t language_count, const uint16_t *domains, size_t domain_count,
+                                            int credit_limit);
+/* The EXPLORE of the alarm subsystem's active alarms (alarm.build_alarm_explore_request). */
+void s7cp_encode_alarm_explore_request(s7cp_buf *out);
+
 #endif

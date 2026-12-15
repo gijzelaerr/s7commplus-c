@@ -9,6 +9,7 @@
 #include "crypto.h"
 #include "s7commplus/legitimation.h"
 #include "codec.h"
+#include "notification_internal.h"
 #include "tls.h"
 #include "transport.h"
 #include "typeinfo_internal.h"
@@ -18,7 +19,30 @@
 #define MAX_FRAGMENTS 4096u
 #define MAX_SYSTEM_EVENTS 16u
 #define MAX_STALE_REPLIES 16u
-#define MAX_NOTIFICATIONS 64u
+#define MAX_QUEUED_FRAMES 1024u
+
+/* Frames (from the opcode) kept for later. */
+typedef struct frame_queue {
+    s7cp_buf *frames;
+    size_t count;
+    size_t capacity;
+    size_t overflows;
+} frame_queue;
+
+typedef struct data_subscription {
+    uint32_t id;
+    uint8_t change_counter;
+    int credit_limit;
+    unsigned credit_step;
+    int next_credit_limit;
+    size_t queue_size;
+    s7commplus_notification **queue;
+    size_t queued;
+    size_t dropped;
+    uint64_t missed;
+    int has_last_sequence;
+    uint32_t last_sequence;
+} data_subscription;
 
 struct s7commplus_client {
     s7cp_transport transport;
@@ -49,6 +73,17 @@ struct s7commplus_client {
     int has_oms_secret; /* the OMS secret as the new legitimation rolls it */
     uint8_t oms_secret[32];
     char error[256];
+    /* Subscriptions of the session. */
+    frame_queue notifications;       /* notifications met while waiting for a reply */
+    frame_queue alarm_notifications; /* alarm notifications met while waiting for data ones */
+    data_subscription *subscriptions;
+    size_t subscription_count;
+    uint8_t subscription_change_counter;
+    uint32_t subscription_relation_id;
+    uint32_t *alarm_ids;
+    size_t alarm_count;
+    uint32_t *retired_alarm_ids;
+    size_t retired_alarm_count;
 };
 
 static s7commplus_status fail(s7commplus_client *client, s7commplus_status status, const char *format, ...) {
@@ -79,10 +114,76 @@ s7commplus_client *s7commplus_client_new(void) {
     client->max_request_bytes = 900;
     client->timeout_ms = 5000;
     client->request_timeout_ms = 5000;
+    client->subscription_change_counter = 1;
+    client->subscription_relation_id = 0x7FFFC001u;
     return client;
 }
 
+static void frame_queue_clear(frame_queue *queue) {
+    for (size_t index = 0; index < queue->count; index++) s7cp_buf_free(&queue->frames[index]);
+    free(queue->frames);
+    memset(queue, 0, sizeof *queue);
+}
+
+/* Keep a copy of a frame, dropping the oldest when the queue is full. */
+static s7commplus_status frame_queue_push(frame_queue *queue, const uint8_t *data, size_t size) {
+    if (queue->count == MAX_QUEUED_FRAMES) {
+        s7cp_buf_free(&queue->frames[0]);
+        memmove(queue->frames, queue->frames + 1, (queue->count - 1) * sizeof *queue->frames);
+        queue->count--;
+        queue->overflows++;
+    }
+    if (queue->count == queue->capacity) {
+        size_t capacity = queue->capacity ? queue->capacity * 2 : 16;
+        s7cp_buf *grown = realloc(queue->frames, capacity * sizeof *grown);
+        if (grown == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
+        queue->frames = grown;
+        queue->capacity = capacity;
+    }
+    s7cp_buf *frame = &queue->frames[queue->count];
+    s7cp_buf_init(frame);
+    s7cp_buf_append(frame, data, size);
+    if (frame->failed) {
+        s7cp_buf_free(frame);
+        return S7COMMPLUS_ERR_NO_MEMORY;
+    }
+    queue->count++;
+    return S7COMMPLUS_OK;
+}
+
+/* Take the oldest frame; 0 when the queue is empty. */
+static int frame_queue_pop(frame_queue *queue, s7cp_buf *frame) {
+    if (queue->count == 0) return 0;
+    *frame = queue->frames[0];
+    memmove(queue->frames, queue->frames + 1, (queue->count - 1) * sizeof *queue->frames);
+    queue->count--;
+    return 1;
+}
+
+static void free_subscription(data_subscription *subscription) {
+    for (size_t index = 0; index < subscription->queued; index++) s7commplus_notification_free(subscription->queue[index]);
+    free(subscription->queue);
+}
+
+static void clear_subscriptions(s7commplus_client *client) {
+    frame_queue_clear(&client->notifications);
+    frame_queue_clear(&client->alarm_notifications);
+    for (size_t index = 0; index < client->subscription_count; index++) free_subscription(&client->subscriptions[index]);
+    free(client->subscriptions);
+    client->subscriptions = NULL;
+    client->subscription_count = 0;
+    free(client->alarm_ids);
+    client->alarm_ids = NULL;
+    client->alarm_count = 0;
+    free(client->retired_alarm_ids);
+    client->retired_alarm_ids = NULL;
+    client->retired_alarm_count = 0;
+    client->subscription_change_counter = 1;
+    client->subscription_relation_id = 0x7FFFC001u;
+}
+
 static void reset_session(s7commplus_client *client) {
+    clear_subscriptions(client);
     s7cp_tls_free(client->tls);
     client->tls = NULL;
     client->tls_active = 0;
@@ -247,7 +348,7 @@ static s7commplus_status receive_message(s7commplus_client *client, s7cp_buf *me
 /* Wait for the reply to (function, sequence): notifications and stale replies are skipped.
  * `reply` receives the reply's data from its opcode. */
 static s7commplus_status receive_reply(s7commplus_client *client, uint16_t function, uint16_t sequence, s7cp_buf *reply) {
-    unsigned stale = 0, notifications = 0;
+    unsigned stale = 0;
     int64_t deadline = receive_deadline(client);
     for (;;) {
         uint8_t version = 0;
@@ -258,19 +359,19 @@ static s7commplus_status receive_reply(s7commplus_client *client, uint16_t funct
             return status;
         }
         client->last_frame_version = version;
+        if (reply->size >= 1 && reply->data[0] == S7CP_OPCODE_NOTIFICATION) {
+            /* Kept for s7commplus_client_receive_notification. */
+            if (frame_queue_push(&client->notifications, reply->data, reply->size) != S7COMMPLUS_OK) {
+                abandon(client);
+                return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+            }
+            continue;
+        }
         if (reply->size < 10) {
             abandon(client);
             return fail(client, S7COMMPLUS_ERR_PROTOCOL, "reply too short (%zu bytes)", reply->size);
         }
         uint8_t opcode = reply->data[0];
-        if (opcode == S7CP_OPCODE_NOTIFICATION) {
-            /* Subscriptions are not supported yet: drop unsolicited notifications. */
-            if (++notifications > MAX_NOTIFICATIONS) {
-                abandon(client);
-                return fail(client, S7COMMPLUS_ERR_PROTOCOL, "too many notifications while waiting for a reply");
-            }
-            continue;
-        }
         if (opcode != S7CP_OPCODE_RESPONSE && opcode != S7CP_OPCODE_RESPONSE2) {
             abandon(client);
             return fail(client, S7COMMPLUS_ERR_PROTOCOL, "unexpected opcode 0x%02x while waiting for a reply", opcode);
@@ -1217,5 +1318,560 @@ s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variab
     free(reply);
     free(roots);
     s7commplus_program_objects_free(blocks, block_count);
+    return status;
+}
+
+/* --- Subscriptions --- */
+
+#define ID_DB_ACCESS_AREA_BASE 0x8A0E0000u
+#define ID_CONTROLLER_AREA_VALUE_ACTUAL 3736u
+#define ID_SUBSCRIPTION_CREDIT_LIMIT 1053u
+#define MAX_STRAY_FRAMES 16u
+
+void s7commplus_subscription_options_init(s7commplus_subscription_options *options) {
+    options->cycle_ms = 100;
+    options->credit_limit = 10;
+    options->credit_step = 5;
+    options->queue_size = 100;
+}
+
+s7commplus_status s7commplus_parse_access_sequence(const char *text, uint32_t *area, uint32_t *lids, size_t capacity,
+                                                   size_t *lid_count) {
+    if (text == NULL || area == NULL || lid_count == NULL) return S7COMMPLUS_ERR_ARGUMENT;
+    size_t parts = 0;
+    const char *at = text;
+    for (;;) {
+        uint64_t value = 0;
+        size_t digits = 0;
+        for (; *at != '\0' && *at != '.'; at++, digits++) {
+            int digit = hex_digit(*at);
+            if (digit < 0) return S7COMMPLUS_ERR_ARGUMENT;
+            value = value << 4 | (unsigned)digit;
+            if (value > 0xFFFFFFFFu) return S7COMMPLUS_ERR_RANGE;
+        }
+        if (digits == 0) return S7COMMPLUS_ERR_ARGUMENT;
+        if (parts == 0) {
+            *area = (uint32_t)value;
+        } else {
+            if (parts - 1 >= capacity) return S7COMMPLUS_ERR_TOO_LONG;
+            lids[parts - 1] = (uint32_t)value;
+        }
+        parts++;
+        if (*at == '\0') break;
+        at++;
+    }
+    if (parts < 2) return S7COMMPLUS_ERR_ARGUMENT;
+    *lid_count = parts - 1;
+    return S7COMMPLUS_OK;
+}
+
+static data_subscription *find_subscription(s7commplus_client *client, uint32_t id) {
+    for (size_t index = 0; index < client->subscription_count; index++) {
+        if (client->subscriptions[index].id == id) return &client->subscriptions[index];
+    }
+    return NULL;
+}
+
+static int find_id(const uint32_t *ids, size_t count, uint32_t id) {
+    for (size_t index = 0; index < count; index++) {
+        if (ids[index] == id) return (int)index;
+    }
+    return -1;
+}
+
+static s7commplus_status add_id(uint32_t **ids, size_t *count, uint32_t id) {
+    if (find_id(*ids, *count, id) >= 0) return S7COMMPLUS_OK;
+    uint32_t *grown = realloc(*ids, (*count + 1) * sizeof *grown);
+    if (grown == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
+    grown[(*count)++] = id;
+    *ids = grown;
+    return S7COMMPLUS_OK;
+}
+
+static void remove_id(uint32_t *ids, size_t *count, uint32_t id) {
+    int at = find_id(ids, *count, id);
+    if (at < 0) return;
+    memmove(ids + at, ids + at + 1, (*count - (size_t)at - 1) * sizeof *ids);
+    (*count)--;
+}
+
+/* Send a subscription CreateObject and return the new object's id. */
+static s7commplus_status create_subscription_object(s7commplus_client *client, const s7cp_buf *payload,
+                                                    uint32_t *subscription_id, const char *what) {
+    s7cp_buf answer;
+    s7cp_buf_init(&answer);
+    s7commplus_status status = request(client, S7CP_FN_CREATE_OBJECT, payload, payload->size - 11, &answer);
+    if (status == S7COMMPLUS_OK) {
+        /* parse_create_object_session_id: a return value, an id count and the ids. */
+        s7cp_reader reader = s7cp_reader_make(answer.data, answer.size);
+        uint64_t return_value = 0;
+        uint8_t count = 0;
+        uint32_t id = 0;
+        if (s7cp_read_vlq_u64(&reader, &return_value) != S7COMMPLUS_OK) {
+            status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed %s reply", what);
+        } else if (return_value != 0 || s7cp_read_u8(&reader, &count) != S7COMMPLUS_OK || count == 0 ||
+                   s7cp_read_vlq_u32(&reader, &id) != S7COMMPLUS_OK) {
+            client->last_return_value = return_value;
+            status = fail(client, S7COMMPLUS_ERR_PLC, "%s failed: the PLC returned 0x%llx", what,
+                          (unsigned long long)return_value);
+        } else {
+            *subscription_id = id;
+        }
+    }
+    s7cp_buf_free(&answer);
+    return status;
+}
+
+s7commplus_status s7commplus_client_create_subscription(s7commplus_client *client,
+                                                        const s7commplus_subscription_item *items, size_t count,
+                                                        const s7commplus_subscription_options *options,
+                                                        uint32_t *subscription_id) {
+    s7commplus_subscription_options defaults;
+    if (options == NULL) {
+        s7commplus_subscription_options_init(&defaults);
+        options = &defaults;
+    }
+    if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+    if (subscription_id == NULL || items == NULL || count == 0) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "a subscription needs at least one item");
+    }
+    if (client->subscription_container_id == 0) {
+        return fail(client, S7COMMPLUS_ERR_PROTOCOL, "the PLC did not provide a subscription container object");
+    }
+    if (options->credit_limit < -1 || options->credit_limit > 0x7FFF || options->credit_step > 255 ||
+        options->queue_size == 0) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "invalid subscription options");
+    }
+    /* The reference list (subscription._reference_list). */
+    s7cp_buf values;
+    s7cp_buf_init(&values);
+    size_t value_count = 3;
+    for (size_t index = 0; index < count; index++) {
+        const s7commplus_subscription_item *item = &items[index];
+        if (item->lid_count == 0 || item->lids == NULL || item->lid_count > 0xFFFE) {
+            s7cp_buf_free(&values);
+            return fail(client, S7COMMPLUS_ERR_ARGUMENT, "subscription item %zu has no LIDs", index + 1);
+        }
+        uint32_t reference = item->reference_id ? item->reference_id : (uint32_t)(index + 1);
+        for (size_t other = 0; other < index; other++) {
+            uint32_t seen = items[other].reference_id ? items[other].reference_id : (uint32_t)(other + 1);
+            if (seen == reference) {
+                s7cp_buf_free(&values);
+                return fail(client, S7COMMPLUS_ERR_ARGUMENT, "duplicate subscription reference_id %lu", (unsigned long)reference);
+            }
+        }
+        uint32_t sub_area = item->has_access_sub_area                                  ? item->access_sub_area
+                            : (item->access_area & 0xFFFF0000u) == ID_DB_ACCESS_AREA_BASE ? S7CP_ID_DB_VALUE_ACTUAL
+                                                                                         : ID_CONTROLLER_AREA_VALUE_ACTUAL;
+        s7cp_buf_vlq_u32(&values, 0x80040000u | (uint32_t)(1 + item->lid_count));
+        s7cp_buf_vlq_u32(&values, reference);
+        s7cp_buf_vlq_u32(&values, 0);
+        s7cp_buf_vlq_u32(&values, item->access_area);
+        s7cp_buf_vlq_u32(&values, item->symbol_crc);
+        s7cp_buf_vlq_u32(&values, sub_area);
+        for (size_t lid = 0; lid < item->lid_count; lid++) s7cp_buf_vlq_u32(&values, item->lids[lid]);
+        value_count += 6 + item->lid_count;
+    }
+    uint8_t change_counter = client->subscription_change_counter;
+    uint32_t relation = client->subscription_relation_id;
+    s7cp_buf payload;
+    s7cp_buf_init(&payload);
+    s7cp_encode_subscription_request(&payload, client->subscription_container_id, relation, change_counter,
+                                     options->cycle_ms, options->credit_limit, values.data, values.size, value_count,
+                                     count);
+    s7cp_buf_free(&values);
+    uint32_t id = 0;
+    s7commplus_status status = create_subscription_object(client, &payload, &id, "Subscription creation");
+    s7cp_buf_free(&payload);
+    if (status != S7COMMPLUS_OK) return status;
+
+    client->subscription_change_counter = (uint8_t)(client->subscription_change_counter % 0xFF + 1);
+    client->subscription_relation_id++;
+    data_subscription *grown = realloc(client->subscriptions, (client->subscription_count + 1) * sizeof *grown);
+    if (grown == NULL) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    client->subscriptions = grown;
+    data_subscription *subscription = &grown[client->subscription_count];
+    memset(subscription, 0, sizeof *subscription);
+    subscription->queue = calloc(options->queue_size, sizeof *subscription->queue);
+    if (subscription->queue == NULL) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    subscription->id = id;
+    subscription->change_counter = change_counter;
+    subscription->credit_limit = options->credit_limit;
+    subscription->credit_step = options->credit_step;
+    subscription->next_credit_limit = options->credit_limit;
+    subscription->queue_size = options->queue_size;
+    client->subscription_count++;
+    /* The PLC reuses freed ids: a data subscription is no retired alarm subscription. */
+    remove_id(client->retired_alarm_ids, &client->retired_alarm_count, id);
+    *subscription_id = id;
+    return S7COMMPLUS_OK;
+}
+
+static s7commplus_status delete_object(s7commplus_client *client, uint32_t id) {
+    s7cp_buf payload, answer;
+    s7cp_buf_init(&payload);
+    s7cp_buf_init(&answer);
+    s7cp_buf_u32(&payload, id);
+    s7cp_buf_u8(&payload, 0x00);
+    s7cp_encode_object_qualifier(&payload, client->protocol_version);
+    s7cp_buf_u32(&payload, 0);
+    s7commplus_status status = request(client, S7CP_FN_DELETE_OBJECT, &payload, 4, &answer);
+    s7cp_buf_free(&payload);
+    s7cp_buf_free(&answer);
+    return status;
+}
+
+s7commplus_status s7commplus_client_delete_subscription(s7commplus_client *client, uint32_t subscription_id) {
+    if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+    data_subscription *subscription = find_subscription(client, subscription_id);
+    if (subscription == NULL) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "unknown subscription 0x%lx", (unsigned long)subscription_id);
+    }
+    /* The subscription object itself, not the container: new subscriptions go there. */
+    s7commplus_status status = delete_object(client, subscription_id);
+    if (status != S7COMMPLUS_OK) return status;
+    subscription = find_subscription(client, subscription_id);
+    if (subscription != NULL) {
+        free_subscription(subscription);
+        size_t at = (size_t)(subscription - client->subscriptions);
+        memmove(subscription, subscription + 1, (client->subscription_count - at - 1) * sizeof *subscription);
+        client->subscription_count--;
+    }
+    return S7COMMPLUS_OK;
+}
+
+/* Grant `credit_limit` credits without waiting for a reply (send_subscription_credit). */
+static s7commplus_status send_credit(s7commplus_client *client, uint32_t subscription_id, int credit_limit) {
+    uint8_t value[4] = {0x00, S7COMMPLUS_DT_INT, (uint8_t)((unsigned)credit_limit >> 8), (uint8_t)credit_limit};
+    s7cp_buf payload, data, frame;
+    s7cp_buf_init(&payload);
+    s7cp_buf_init(&data);
+    s7cp_buf_init(&frame);
+    s7cp_encode_set_variable(&payload, subscription_id, ID_SUBSCRIPTION_CREDIT_LIMIT, value, sizeof value);
+    s7cp_encode_request_header(&data, S7CP_FN_SET_VARIABLE, client->sequence++, client->session_id, 0x74);
+    if (client->with_integrity_id) {
+        s7cp_buf_append(&data, payload.data, payload.size - 4);
+        s7cp_buf_vlq_u32(&data, client->integrity_id_write);
+        s7cp_buf_append(&data, payload.data + payload.size - 4, 4);
+    } else {
+        s7cp_buf_append(&data, payload.data, payload.size);
+    }
+    s7cp_encode_frame(&frame, client->protocol_version, data.data, data.size);
+    s7commplus_status status = data.failed || payload.failed ? S7COMMPLUS_ERR_NO_MEMORY : send_frame(client, &frame);
+    s7cp_buf_free(&payload);
+    s7cp_buf_free(&data);
+    s7cp_buf_free(&frame);
+    if (status != S7COMMPLUS_OK) {
+        failed(client, status, "granting subscription credit");
+        abandon(client);
+        return status;
+    }
+    if (client->with_integrity_id) client->integrity_id_write++;
+    return S7COMMPLUS_OK;
+}
+
+/* Route a data notification (SubscriptionRegistry.route): 1 when it was queued. */
+static s7commplus_status route(s7commplus_client *client, data_subscription *subscription,
+                               s7commplus_notification *notification) {
+    if (notification->change_counter != subscription->change_counter) {
+        subscription->dropped++;
+        s7commplus_notification_free(notification);
+        return S7COMMPLUS_OK;
+    }
+    if (subscription->has_last_sequence && notification->sequence_number > subscription->last_sequence + 1u) {
+        subscription->missed += notification->sequence_number - subscription->last_sequence - 1u;
+    }
+    subscription->has_last_sequence = 1;
+    subscription->last_sequence = notification->sequence_number;
+    if (subscription->queued == subscription->queue_size) {
+        s7commplus_notification_free(subscription->queue[0]);
+        memmove(subscription->queue, subscription->queue + 1, (subscription->queued - 1) * sizeof *subscription->queue);
+        subscription->queued--;
+        subscription->dropped++;
+    }
+    subscription->queue[subscription->queued++] = notification;
+    if (subscription->credit_limit > 0 && subscription->credit_step > 0 &&
+        (int)notification->credit_tick >= subscription->next_credit_limit - 1) {
+        int next = (subscription->next_credit_limit + (int)subscription->credit_step) % 255;
+        subscription->next_credit_limit = next != 0 ? next : (int)subscription->credit_step;
+        return send_credit(client, subscription->id, subscription->next_credit_limit);
+    }
+    return S7COMMPLUS_OK;
+}
+
+static s7commplus_notification *pop_queued(s7commplus_client *client, uint32_t subscription_id) {
+    for (size_t index = 0; index < client->subscription_count; index++) {
+        data_subscription *subscription = &client->subscriptions[index];
+        if ((subscription_id == 0 || subscription->id == subscription_id) && subscription->queued > 0) {
+            s7commplus_notification *notification = subscription->queue[0];
+            memmove(subscription->queue, subscription->queue + 1, (subscription->queued - 1) * sizeof *subscription->queue);
+            subscription->queued--;
+            return notification;
+        }
+    }
+    return NULL;
+}
+
+/* The next notification frame by `deadline`: a queued one, else one from the PLC. TIMEOUT
+ * leaves the session usable when nothing of a frame had arrived. */
+static s7commplus_status next_notification_frame(s7commplus_client *client, int64_t deadline, s7cp_buf *frame) {
+    unsigned stray = 0;
+    if (frame_queue_pop(&client->notifications, frame)) return S7COMMPLUS_OK;
+    for (;;) {
+        if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+        if (client->rx.size == 0 && !(client->tls_active && s7cp_tls_pending(client->tls))) {
+            s7commplus_status ready = s7cp_transport_wait_readable(&client->transport, deadline);
+            if (ready == S7COMMPLUS_ERR_TIMEOUT) return fail(client, ready, "no notification from the PLC in time");
+            if (ready != S7COMMPLUS_OK) {
+                abandon(client);
+                return failed(client, ready, "waiting for a notification");
+            }
+        }
+        uint8_t version = 0;
+        s7cp_buf_init(frame);
+        client->error[0] = '\0';
+        s7commplus_status status = receive_message(client, frame, &version, deadline);
+        if (status != S7COMMPLUS_OK) {
+            s7cp_buf_free(frame);
+            if (client->error[0] == '\0' || status != S7COMMPLUS_ERR_PROTOCOL) failed(client, status, "receiving a notification");
+            abandon(client);
+            return status;
+        }
+        if (frame->size >= 1 && frame->data[0] == S7CP_OPCODE_NOTIFICATION) return S7COMMPLUS_OK;
+        /* A late reply to a request that gave up waiting. */
+        s7cp_buf_free(frame);
+        if (++stray > MAX_STRAY_FRAMES) {
+            abandon(client);
+            return fail(client, S7COMMPLUS_ERR_PROTOCOL, "expected an S7CommPlus notification");
+        }
+    }
+}
+
+static int64_t notification_deadline(const s7commplus_client *client, int timeout_ms) {
+    return s7cp_now_ms() + (timeout_ms >= 0 ? timeout_ms : client->timeout_ms);
+}
+
+s7commplus_status s7commplus_client_receive_notification(s7commplus_client *client, uint32_t subscription_id,
+                                                         int timeout_ms, s7commplus_notification **notification) {
+    if (notification == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no result pointer");
+    *notification = NULL;
+    if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+    if (subscription_id != 0 && find_subscription(client, subscription_id) == NULL) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "unknown subscription 0x%lx", (unsigned long)subscription_id);
+    }
+    int64_t deadline = notification_deadline(client, timeout_ms);
+    for (;;) {
+        if ((*notification = pop_queued(client, subscription_id)) != NULL) return S7COMMPLUS_OK;
+        s7cp_buf frame;
+        S7CP_TRY(next_notification_frame(client, deadline, &frame));
+        uint32_t id = 0;
+        s7commplus_notification_subscription_id(frame.data, frame.size, &id);
+        data_subscription *subscription = find_subscription(client, id);
+        s7commplus_status status = S7COMMPLUS_OK;
+        if (subscription == NULL && find_id(client->alarm_ids, client->alarm_count, id) >= 0) {
+            status = frame_queue_push(&client->alarm_notifications, frame.data, frame.size);
+        } else if (subscription != NULL) {
+            s7commplus_notification *decoded = NULL;
+            status = s7cp_decode_notification(frame.data, frame.size, 1, &decoded, NULL);
+            if (status != S7COMMPLUS_OK) {
+                fail(client, status, "malformed notification of subscription 0x%lx", (unsigned long)id);
+            } else {
+                status = route(client, subscription, decoded);
+            }
+        } /* else: a notification of a deleted subscription */
+        s7cp_buf_free(&frame);
+        if (status != S7COMMPLUS_OK) return status;
+    }
+}
+
+s7commplus_status s7commplus_client_subscription_diagnostics(s7commplus_client *client, uint32_t subscription_id,
+                                                             s7commplus_subscription_diagnostics *diagnostics) {
+    data_subscription *subscription = find_subscription(client, subscription_id);
+    if (subscription == NULL || diagnostics == NULL) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "unknown subscription 0x%lx", (unsigned long)subscription_id);
+    }
+    diagnostics->queued_notifications = subscription->queued;
+    diagnostics->dropped_notifications = subscription->dropped;
+    diagnostics->missed_sequence_updates = subscription->missed;
+    return S7COMMPLUS_OK;
+}
+
+/* --- Alarms --- */
+
+/* An S7-1200 refuses the domain filter and the text attributes (_alarm_texts_and_domain_filter):
+ * recognised by the order number in its device string, 6ES7 21x- or 6AG1 21x-. */
+static int alarm_texts_and_domain_filter(const s7commplus_client *client) {
+    const char *device = client->device;
+    for (const char *at = device; *at != '\0'; at++) {
+        if (at != device && at[-1] != ';') continue;
+        const char *start = at;
+        while (*start == ' ' || *start == '\t') start++;
+        if ((strncmp(start, "6ES7 21", 7) == 0 || strncmp(start, "6AG1 21", 7) == 0) && start[7] >= '0' &&
+            start[7] <= '9' && start[8] == '-') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+s7commplus_status s7commplus_client_create_alarm_subscription(s7commplus_client *client, const uint32_t *language_ids,
+                                                              size_t language_count, const uint16_t *domains,
+                                                              size_t domain_count, int credit_limit,
+                                                              uint32_t *subscription_id) {
+    if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+    if (subscription_id == NULL || credit_limit < -1 || credit_limit > 255) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "credit_limit must be -1 (unlimited) or between 0 and 255");
+    }
+    if (client->subscription_container_id == 0) {
+        return fail(client, S7COMMPLUS_ERR_PROTOCOL, "the PLC did not provide a subscription container object");
+    }
+    int full = alarm_texts_and_domain_filter(client);
+    if (!full && (language_ids != NULL || domains != NULL)) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT,
+                    "this PLC refuses the alarm domain filter and text languages in an alarm subscription; pass NULL");
+    }
+    s7cp_buf payload;
+    s7cp_buf_init(&payload);
+    s7cp_encode_alarm_subscription_request(&payload, client->subscription_container_id, full, language_ids, language_count,
+                                           domains, domain_count, credit_limit);
+    uint32_t id = 0;
+    s7commplus_status status = create_subscription_object(client, &payload, &id, "Alarm subscription");
+    s7cp_buf_free(&payload);
+    if (status != S7COMMPLUS_OK) return status;
+    if (add_id(&client->alarm_ids, &client->alarm_count, id) != S7COMMPLUS_OK) {
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
+    remove_id(client->retired_alarm_ids, &client->retired_alarm_count, id); /* the PLC reuses freed ids */
+    *subscription_id = id;
+    return S7COMMPLUS_OK;
+}
+
+static void drop_alarm_frames(frame_queue *queue, uint32_t id) {
+    size_t kept = 0;
+    for (size_t index = 0; index < queue->count; index++) {
+        uint32_t frame_id = 0;
+        s7commplus_notification_subscription_id(queue->frames[index].data, queue->frames[index].size, &frame_id);
+        if (frame_id == id) s7cp_buf_free(&queue->frames[index]);
+        else queue->frames[kept++] = queue->frames[index];
+    }
+    queue->count = kept;
+}
+
+s7commplus_status s7commplus_client_delete_alarm_subscription(s7commplus_client *client, uint32_t subscription_id) {
+    if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+    if (find_id(client->alarm_ids, client->alarm_count, subscription_id) < 0) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "unknown alarm subscription 0x%lx", (unsigned long)subscription_id);
+    }
+    S7CP_TRY(delete_object(client, subscription_id));
+    remove_id(client->alarm_ids, &client->alarm_count, subscription_id);
+    if (add_id(&client->retired_alarm_ids, &client->retired_alarm_count, subscription_id) != S7COMMPLUS_OK) {
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
+    drop_alarm_frames(&client->alarm_notifications, subscription_id);
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_client_receive_alarm_notification(s7commplus_client *client, const uint32_t *language_ids,
+                                                               size_t language_count, int timeout_ms,
+                                                               s7commplus_alarm_notification **notification) {
+    if (notification == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no result pointer");
+    *notification = NULL;
+    if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
+    int64_t deadline = notification_deadline(client, timeout_ms);
+    for (;;) {
+        s7cp_buf frame;
+        if (!frame_queue_pop(&client->alarm_notifications, &frame)) {
+            S7CP_TRY(next_notification_frame(client, deadline, &frame));
+        }
+        uint32_t id = 0;
+        s7commplus_notification_subscription_id(frame.data, frame.size, &id);
+        data_subscription *subscription = find_subscription(client, id);
+        s7commplus_status status = S7COMMPLUS_OK;
+        int done = 0;
+        if (subscription != NULL) {
+            s7commplus_notification *decoded = NULL;
+            status = s7cp_decode_notification(frame.data, frame.size, 1, &decoded, NULL);
+            if (status == S7COMMPLUS_OK) status = route(client, subscription, decoded);
+            else fail(client, status, "malformed notification of subscription 0x%lx", (unsigned long)id);
+        } else if (find_id(client->retired_alarm_ids, client->retired_alarm_count, id) < 0) {
+            status = s7cp_decode_alarm_notification(frame.data, frame.size, 1, language_ids, language_count, notification,
+                                                    NULL);
+            if (status != S7COMMPLUS_OK) fail(client, status, "malformed alarm notification");
+            done = 1;
+        }
+        s7cp_buf_free(&frame);
+        if (status != S7COMMPLUS_OK || done) return status;
+    }
+}
+
+s7commplus_status s7commplus_client_read_alarms(s7commplus_client *client, const uint32_t *language_ids,
+                                                size_t language_count, s7commplus_alarms **alarms) {
+    if (alarms == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no result pointer");
+    *alarms = NULL;
+    s7cp_buf payload, answer;
+    s7cp_buf_init(&payload);
+    s7cp_buf_init(&answer);
+    s7cp_encode_alarm_explore_request(&payload);
+    s7commplus_status status = request(client, S7CP_FN_EXPLORE, &payload, 5, &answer);
+    s7cp_buf_free(&payload);
+    s7cp_tree *trees = NULL;
+    size_t tree_count = 0, capacity = 0;
+    if (status == S7COMMPLUS_OK) {
+        s7cp_reader reader = s7cp_reader_make(answer.data, answer.size);
+        uint64_t return_value;
+        uint32_t ignored;
+        uint8_t next;
+        if (s7cp_read_vlq_u64(&reader, &return_value) != S7COMMPLUS_OK) {
+            status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed alarm EXPLORE reply");
+        } else if (return_value != 0) {
+            client->last_return_value = return_value;
+            status = fail(client, S7COMMPLUS_ERR_PLC, "the PLC refused the alarm EXPLORE (return value 0x%016llx)",
+                          (unsigned long long)return_value);
+        } else if (s7cp_read_u32(&reader, &ignored) != S7COMMPLUS_OK) {
+            status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "alarm EXPLORE reply is truncated");
+        } else {
+            /* The IntegrityId sits between the ExploreId and the objects on V2 and later. */
+            while (reader.offset < reader.size && reader.data[reader.offset] != 0xA1) {
+                if (s7cp_read_vlq_u32(&reader, &ignored) != S7COMMPLUS_OK) break;
+            }
+            while (status == S7COMMPLUS_OK && s7cp_reader_left(&reader) > 0) {
+                s7cp_reader probe = reader;
+                if (s7cp_read_u8(&probe, &next) != S7COMMPLUS_OK || next != 0xA1) break;
+                if (tree_count == capacity) {
+                    capacity = capacity ? capacity * 2 : 8;
+                    s7cp_tree *grown = realloc(trees, capacity * sizeof *grown);
+                    if (grown == NULL) {
+                        status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+                        break;
+                    }
+                    trees = grown;
+                }
+                s7cp_tree_init(&trees[tree_count]);
+                s7commplus_status decoded = s7cp_decode_tree(&reader, 1, &trees[tree_count]);
+                if (decoded != S7COMMPLUS_OK) {
+                    status = fail(client, decoded, "malformed alarm object in the EXPLORE reply");
+                    break;
+                }
+                tree_count++;
+            }
+        }
+    }
+    if (status == S7COMMPLUS_OK) {
+        s7commplus_alarms *result = calloc(1, sizeof *result);
+        if (result == NULL) {
+            status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+        } else {
+            status = s7cp_alarms_from_trees(trees, tree_count, language_ids, language_count, &result->alarms,
+                                            &result->count);
+            if (status == S7COMMPLUS_OK) *alarms = result;
+            else {
+                free(result);
+                fail(client, status, "malformed alarm object in the EXPLORE reply");
+            }
+        }
+    }
+    for (size_t index = 0; index < tree_count; index++) s7cp_tree_free(&trees[index]);
+    free(trees);
+    s7cp_buf_free(&answer);
     return status;
 }

@@ -29,6 +29,26 @@
  *                                          sequence, datatype, optimized byte and bit,
  *                                          standard byte and bit, symbol CRC, string
  *                                          length, array dimensions (LOWER:COUNT,...)
+ *   subscribe [--cycle MS] [--credit N] ACCESS[=REF]...
+ *                                          create a data subscription of browse access
+ *                                          sequences (8A0E0001.A); prints its id
+ *   receive [ID] [TIMEOUT_MS]              the next data notification, as
+ *                                          ID:TICK:SEQUENCE:TIMESTAMP:COUNTER:VALUES:ERRORS
+ *                                          (REF=HEX and REF=STATUS, sorted), or "timeout"
+ *   unsubscribe ID                         delete a data subscription
+ *   diagnostics ID                         "queued Q dropped D missed M"
+ *   alarm-subscribe [LCID,...]             create an alarm subscription; prints its id
+ *   alarm-unsubscribe ID
+ *   receive-alarm [TIMEOUT_MS]             the next alarm notification: a header line
+ *                                          ID:TICK:SEQUENCE:TIMESTAMP:COUNTER:COUNT, then
+ *                                          one line per alarm as `alarms` prints it
+ *   alarms [LCID,...]                      the number of active alarms, then a line per
+ *                                          alarm, tab-separated: CPU
+ *                                          alarm id, state, name, all-states info, domain,
+ *                                          message type, sequence counter, timestamp, then
+ *                                          LCID=alarm text for each language
+ *   session                                run the commands of each standard input line
+ *                                          on one connection; "error ..." for a failure
  *
  * Exit status: 0 on success, 1 on a failure, 2 on a usage error. */
 #include <stdio.h>
@@ -100,6 +120,61 @@ static size_t parse_lids(const char *text, uint32_t *lids, size_t capacity, int 
     }
     free(copy);
     return count;
+}
+
+typedef struct reference {
+    uint32_t reference;
+    size_t index;
+} reference;
+
+static int by_reference(const void *a, const void *b) {
+    uint32_t left = ((const reference *)a)->reference, right = ((const reference *)b)->reference;
+    return left < right ? -1 : left > right;
+}
+
+/* Values and errors keyed by reference, the last item of a reference winning, sorted. */
+static void print_notification(const s7commplus_notification *n) {
+    reference *values = calloc(n->item_count + 1, sizeof *values), *errors = calloc(n->item_count + 1, sizeof *errors);
+    size_t value_count = 0, error_count = 0;
+    if (values == NULL || errors == NULL) exit(1);
+    for (size_t i = 0; i < n->item_count; i++) {
+        int is_value = n->items[i].status == S7COMMPLUS_ITEM_VALUE || n->items[i].status == S7COMMPLUS_ITEM_VALUE_VLQ;
+        reference *list = is_value ? values : errors;
+        size_t *count = is_value ? &value_count : &error_count, at = 0;
+        while (at < *count && list[at].reference != n->items[i].reference) at++;
+        list[at].reference = n->items[i].reference;
+        list[at].index = i;
+        if (at == *count) (*count)++;
+    }
+    qsort(values, value_count, sizeof *values, by_reference);
+    qsort(errors, error_count, sizeof *errors, by_reference);
+    printf("%lu:%u:%lu:", (unsigned long)n->subscription_id, n->credit_tick, (unsigned long)n->sequence_number);
+    if (n->has_timestamp) printf("%llu", (unsigned long long)n->timestamp_us);
+    else putchar('-');
+    printf(":%u:", n->change_counter);
+    for (size_t i = 0; i < value_count; i++) {
+        const s7commplus_notification_item *item = &n->items[values[i].index];
+        printf("%s%lu=", i ? "," : "", (unsigned long)item->reference);
+        for (size_t j = 0; j < item->value_size; j++) printf("%02x", item->value[j]);
+    }
+    putchar(':');
+    for (size_t i = 0; i < error_count; i++) {
+        const s7commplus_notification_item *item = &n->items[errors[i].index];
+        printf("%s%lu=%u", i ? "," : "", (unsigned long)item->reference, item->status);
+    }
+    putchar('\n');
+    free(values);
+    free(errors);
+}
+
+static void print_alarm(const s7commplus_alarm *a) {
+    static const char *const states[] = {"unknown", "coming", "going"};
+    printf("%llu\t%s\t%s\t%lld\t%lld\t%lld\t%lld\t", (unsigned long long)a->cpu_alarm_id, states[a->state], a->name,
+           (long long)a->all_states_info, (long long)a->domain, (long long)a->message_type, (long long)a->sequence_counter);
+    if (a->has_timestamp) printf("%llu", (unsigned long long)a->timestamp);
+    else putchar('-');
+    for (size_t t = 0; t < a->text_count; t++) printf("\t%lu=%s", (unsigned long)a->texts[t].language_id, a->texts[t].alarm_text);
+    putchar('\n');
 }
 
 static int failure(s7commplus_client *client, s7commplus_status status) {
@@ -290,6 +365,129 @@ static int run(s7commplus_client *client, int argc, char **argv) {
         if (size == 0) return usage();
         status = s7commplus_write_symbolic(client, &address, pvalue, size);
         return status == S7COMMPLUS_OK ? 0 : failure(client, status);
+    }
+    if (strcmp(command, "subscribe") == 0 && argc >= 2) {
+        s7commplus_subscription_options options;
+        s7commplus_subscription_options_init(&options);
+        int first = 1;
+        for (; first + 1 < argc && strncmp(argv[first], "--", 2) == 0; first += 2) {
+            if (strcmp(argv[first], "--cycle") == 0) options.cycle_ms = (uint32_t)number(argv[first + 1], &ok);
+            else if (strcmp(argv[first], "--credit") == 0) options.credit_limit = (int)strtol(argv[first + 1], NULL, 0);
+            else return usage();
+        }
+        size_t count = (size_t)(argc - first);
+        if (count == 0 || count > 64) return usage();
+        s7commplus_subscription_item items[64];
+        uint32_t lids[64][16];
+        memset(items, 0, sizeof items);
+        for (size_t i = 0; i < count; i++) {
+            char text[256];
+            snprintf(text, sizeof text, "%s", argv[first + (int)i]);
+            char *equals = strchr(text, '=');
+            if (equals != NULL) {
+                *equals = '\0';
+                items[i].reference_id = (uint32_t)number(equals + 1, &ok);
+            }
+            if (s7commplus_parse_access_sequence(text, &items[i].access_area, lids[i], 16, &items[i].lid_count) !=
+                S7COMMPLUS_OK) {
+                return usage();
+            }
+            items[i].lids = lids[i];
+        }
+        if (!ok) return usage();
+        uint32_t id;
+        status = s7commplus_client_create_subscription(client, items, count, &options, &id);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        printf("%lu\n", (unsigned long)id);
+        return 0;
+    }
+    if (strcmp(command, "receive") == 0 && argc <= 3) {
+        uint32_t id = argc >= 2 ? (uint32_t)number(argv[1], &ok) : 0;
+        int timeout = argc >= 3 ? (int)number(argv[2], &ok) : -1;
+        if (!ok) return usage();
+        s7commplus_notification *n;
+        status = s7commplus_client_receive_notification(client, id, timeout, &n);
+        if (status == S7COMMPLUS_ERR_TIMEOUT && s7commplus_client_connected(client)) {
+            puts("timeout");
+            return 1;
+        }
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        print_notification(n);
+        s7commplus_notification_free(n);
+        return 0;
+    }
+    if ((strcmp(command, "unsubscribe") == 0 || strcmp(command, "alarm-unsubscribe") == 0) && argc == 2) {
+        uint32_t id = (uint32_t)number(argv[1], &ok);
+        if (!ok) return usage();
+        status = command[0] == 'u' ? s7commplus_client_delete_subscription(client, id)
+                                   : s7commplus_client_delete_alarm_subscription(client, id);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        puts("ok");
+        return 0;
+    }
+    if (strcmp(command, "diagnostics") == 0 && argc == 2) {
+        s7commplus_subscription_diagnostics d;
+        status = s7commplus_client_subscription_diagnostics(client, (uint32_t)number(argv[1], &ok), &d);
+        if (!ok) return usage();
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        printf("queued %zu dropped %zu missed %llu\n", d.queued_notifications, d.dropped_notifications,
+               (unsigned long long)d.missed_sequence_updates);
+        return 0;
+    }
+    if ((strcmp(command, "alarm-subscribe") == 0 || strcmp(command, "alarms") == 0) && argc <= 2) {
+        uint32_t languages[32];
+        size_t language_count = argc == 2 ? parse_lids(argv[1], languages, 32, &ok) : 0;
+        if (!ok) return usage();
+        const uint32_t *wanted = argc == 2 ? languages : NULL;
+        if (command[5] == '-') {
+            uint32_t id;
+            status = s7commplus_client_create_alarm_subscription(client, wanted, language_count, NULL, 0, 10, &id);
+            if (status != S7COMMPLUS_OK) return failure(client, status);
+            printf("%lu\n", (unsigned long)id);
+            return 0;
+        }
+        s7commplus_alarms *alarms;
+        status = s7commplus_client_read_alarms(client, wanted, language_count, &alarms);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        printf("%zu\n", alarms->count);
+        for (size_t i = 0; i < alarms->count; i++) print_alarm(&alarms->alarms[i]);
+        s7commplus_alarms_free(alarms);
+        return 0;
+    }
+    if (strcmp(command, "receive-alarm") == 0 && argc <= 2) {
+        int timeout = argc == 2 ? (int)number(argv[1], &ok) : -1;
+        if (!ok) return usage();
+        s7commplus_alarm_notification *n;
+        status = s7commplus_client_receive_alarm_notification(client, NULL, 0, timeout, &n);
+        if (status == S7COMMPLUS_ERR_TIMEOUT && s7commplus_client_connected(client)) {
+            puts("timeout");
+            return 1;
+        }
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        printf("%lu:%u:%lu:", (unsigned long)n->subscription_id, n->credit_tick, (unsigned long)n->sequence_number);
+        if (n->has_timestamp) printf("%llu", (unsigned long long)n->timestamp_us);
+        else putchar('-');
+        printf(":%u:%zu\n", n->change_counter, n->alarm_count);
+        for (size_t i = 0; i < n->alarm_count; i++) print_alarm(&n->alarms[i]);
+        s7commplus_alarm_notification_free(n);
+        return 0;
+    }
+    if (strcmp(command, "session") == 0 && argc == 1) {
+        char line[4096];
+        while (fgets(line, sizeof line, stdin) != NULL) {
+            char *words[80];
+            int count = 0;
+            for (char *word = strtok(line, " \t\r\n"); word != NULL && count < 80; word = strtok(NULL, " \t\r\n")) {
+                words[count++] = word;
+            }
+            if (count == 0) continue;
+            if (strcmp(words[0], "session") == 0) return usage();
+            int code = run(client, count, words);
+            if (code != 0) printf("error %d\n", code);
+            fflush(stdout);
+            fflush(stderr);
+        }
+        return 0;
     }
     if (strcmp(command, "explore") == 0 && (argc == 2 || argc == 3)) {
         uint32_t attributes[64];

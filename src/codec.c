@@ -1,5 +1,6 @@
 #include "codec.h"
 
+#include <stdio.h>
 #include <string.h>
 
 void s7cp_encode_request_header(s7cp_buf *out, uint16_t function, uint16_t sequence, uint32_t session,
@@ -460,4 +461,196 @@ s7commplus_status s7cp_check_system_event(const uint8_t *payload, size_t size, i
         offset += width;
     }
     return S7COMMPLUS_ERR_PROTOCOL;
+}
+
+/* --- Subscriptions --- */
+
+#define ID_CLASS_SUBSCRIPTION 1001u
+#define ID_SUBSCRIPTION_MISSED_SENDINGS 1002u
+#define ID_SUBSCRIPTION_SUBSYSTEM_ERROR 1003u
+#define ID_SUBSCRIPTION_REFERENCE_TRIGGER_MODE 1005u
+#define ID_SUBSCRIPTION_ROUTE_MODE 1040u
+#define ID_SUBSCRIPTION_ACTIVE 1041u
+#define ID_SUBSCRIPTION_REFERENCE_LIST 1048u
+#define ID_SUBSCRIPTION_CYCLE_TIME 1049u
+#define ID_SUBSCRIPTION_DELAY_TIME 1050u
+#define ID_SUBSCRIPTION_DISABLED 1051u
+#define ID_SUBSCRIPTION_COUNT 1052u
+#define ID_SUBSCRIPTION_CREDIT_LIMIT 1053u
+#define ID_SUBSCRIPTION_TICKS 1054u
+#define ID_SUBSCRIPTION_FUNCTION_CLASS_ID 1082u
+#define ID_ALARM_SUBSCRIPTION_REF_CLASS 2662u
+#define ID_ALARM_SUBSCRIPTION_REF_ALARM_DOMAIN 2659u
+#define ID_ALARM_SUBSCRIPTION_REF_ITS_ALARM_SUBSYSTEM 2660u
+#define ID_ALARM_SUBSCRIPTION_REF_ALARM_DOMAIN_FILTER 7731u
+#define ID_ALARM_SUBSCRIPTION_REF_SEND_TEXTS 8173u
+#define ID_ALARM_SUBSCRIPTION_REF_TEXT_LANGUAGES 8181u
+#define ID_ALARM_SUBSYSTEM_RID 8u
+#define ID_ALARM_SUBSYSTEM_UPDATE_RELEVANT_DAI 2667u
+#define ALARM_SUBSCRIPTION_RELATION_ID 0x7FFFC001u
+#define ALARM_REFERENCE_RELATION_ID 0x51010001u
+
+/* An attribute with a scalar: A3, its id, flags 0 and the datatype, then the value. */
+static void put_attribute(s7cp_buf *out, uint32_t id, uint8_t datatype) {
+    s7cp_buf_u8(out, 0xA3);
+    s7cp_buf_vlq_u32(out, id);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u8(out, datatype);
+}
+
+static void put_wstring_attribute(s7cp_buf *out, uint32_t id, const char *text) {
+    size_t length = strlen(text);
+    put_attribute(out, id, S7COMMPLUS_DT_WSTRING);
+    s7cp_buf_vlq_u32(out, (uint32_t)length);
+    s7cp_buf_append(out, text, length);
+}
+
+/* The request set of a subscription CreateObject: the container, a UDINT 0 and a UInt32 0;
+ * the IntegrityId follows it. */
+static void put_request_set(s7cp_buf *out, uint32_t container) {
+    s7cp_buf_u32(out, container);
+    s7cp_buf_u8(out, 0x00);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_UDINT);
+    s7cp_buf_vlq_u32(out, 0);
+    s7cp_buf_u32(out, 0);
+}
+
+static void put_object_start(s7cp_buf *out, uint32_t relation, uint32_t class_id) {
+    s7cp_buf_u8(out, 0xA1);
+    s7cp_buf_u32(out, relation);
+    s7cp_buf_vlq_u32(out, class_id);
+    s7cp_buf_vlq_u32(out, 0);
+    s7cp_buf_vlq_u32(out, 0);
+}
+
+void s7cp_encode_subscription_request(s7cp_buf *out, uint32_t container, uint32_t relation, uint8_t change_counter,
+                                      uint32_t cycle_ms, int credit_limit, const uint8_t *references,
+                                      size_t references_size, size_t value_count, size_t item_count) {
+    char name[32];
+    snprintf(name, sizeof name, "Subscription_%lu", (unsigned long)relation);
+    put_request_set(out, container);
+    put_object_start(out, relation, ID_CLASS_SUBSCRIPTION);
+    put_wstring_attribute(out, S7CP_ID_OBJECT_VARIABLE_TYPE_NAME, name);
+    put_attribute(out, ID_SUBSCRIPTION_FUNCTION_CLASS_ID, S7COMMPLUS_DT_USINT);
+    s7cp_buf_u8(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_MISSED_SENDINGS, S7COMMPLUS_DT_UINT);
+    s7cp_buf_u16(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_SUBSYSTEM_ERROR, S7COMMPLUS_DT_LINT);
+    s7cp_buf_vlq_i64(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_ROUTE_MODE, S7COMMPLUS_DT_USINT);
+    s7cp_buf_u8(out, 0x14);
+    put_attribute(out, ID_SUBSCRIPTION_ACTIVE, S7COMMPLUS_DT_BOOL);
+    s7cp_buf_u8(out, 1);
+    s7cp_buf_u8(out, 0xA3);
+    s7cp_buf_vlq_u32(out, ID_SUBSCRIPTION_REFERENCE_LIST);
+    s7cp_buf_u8(out, 0x20);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_UDINT);
+    s7cp_buf_vlq_u32(out, (uint32_t)value_count);
+    s7cp_buf_vlq_u32(out, 0x80000000u | (uint32_t)change_counter << 16);
+    s7cp_buf_vlq_u32(out, 0);
+    s7cp_buf_vlq_u32(out, (uint32_t)item_count);
+    s7cp_buf_append(out, references, references_size);
+    put_attribute(out, ID_SUBSCRIPTION_CYCLE_TIME, S7COMMPLUS_DT_UDINT);
+    s7cp_buf_vlq_u32(out, cycle_ms);
+    put_attribute(out, ID_SUBSCRIPTION_DISABLED, S7COMMPLUS_DT_USINT);
+    s7cp_buf_u8(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_COUNT, S7COMMPLUS_DT_USINT);
+    s7cp_buf_u8(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_CREDIT_LIMIT, S7COMMPLUS_DT_INT);
+    s7cp_buf_u16(out, (uint16_t)(int16_t)credit_limit);
+    put_attribute(out, ID_SUBSCRIPTION_TICKS, S7COMMPLUS_DT_UINT);
+    s7cp_buf_u16(out, 0xFFFF);
+    put_attribute(out, 1055, S7COMMPLUS_DT_USINT);
+    s7cp_buf_u8(out, 0);
+    s7cp_buf_u8(out, 0xA2);
+    s7cp_buf_u32(out, 0);
+}
+
+void s7cp_encode_alarm_subscription_request(s7cp_buf *out, uint32_t container, int full, const uint32_t *language_ids,
+                                            size_t language_count, const uint16_t *domains, size_t domain_count,
+                                            int credit_limit) {
+    put_request_set(out, container);
+    put_object_start(out, ALARM_SUBSCRIPTION_RELATION_ID, ID_CLASS_SUBSCRIPTION);
+    put_wstring_attribute(out, S7CP_ID_OBJECT_VARIABLE_TYPE_NAME, "Subscription_2147467265");
+    put_attribute(out, ID_SUBSCRIPTION_FUNCTION_CLASS_ID, S7COMMPLUS_DT_USINT);
+    s7cp_buf_u8(out, 2);
+    put_attribute(out, ID_SUBSCRIPTION_MISSED_SENDINGS, S7COMMPLUS_DT_UINT);
+    s7cp_buf_u16(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_SUBSYSTEM_ERROR, S7COMMPLUS_DT_LINT);
+    s7cp_buf_vlq_u32(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_ROUTE_MODE, S7COMMPLUS_DT_USINT);
+    s7cp_buf_u8(out, 2);
+    put_attribute(out, ID_SUBSCRIPTION_ACTIVE, S7COMMPLUS_DT_BOOL);
+    s7cp_buf_u8(out, 1);
+    s7cp_buf_u8(out, 0xA3);
+    s7cp_buf_vlq_u32(out, ID_SUBSCRIPTION_REFERENCE_LIST);
+    s7cp_buf_u8(out, 0x20);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_UDINT);
+    s7cp_buf_vlq_u32(out, 3);
+    s7cp_buf_vlq_u32(out, 0x80010000u);
+    s7cp_buf_vlq_u32(out, 0);
+    s7cp_buf_vlq_u32(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_CYCLE_TIME, S7COMMPLUS_DT_UDINT);
+    s7cp_buf_vlq_u32(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_DELAY_TIME, S7COMMPLUS_DT_UDINT);
+    s7cp_buf_vlq_u32(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_DISABLED, S7COMMPLUS_DT_USINT);
+    s7cp_buf_u8(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_COUNT, S7COMMPLUS_DT_USINT);
+    s7cp_buf_u8(out, 0);
+    put_attribute(out, ID_SUBSCRIPTION_CREDIT_LIMIT, S7COMMPLUS_DT_INT);
+    s7cp_buf_u16(out, (uint16_t)(int16_t)credit_limit);
+    put_attribute(out, ID_SUBSCRIPTION_TICKS, S7COMMPLUS_DT_UINT);
+    s7cp_buf_u16(out, 0xFFFF);
+    put_object_start(out, ALARM_REFERENCE_RELATION_ID, ID_ALARM_SUBSCRIPTION_REF_CLASS);
+    put_wstring_attribute(out, S7CP_ID_OBJECT_VARIABLE_TYPE_NAME, "S7pDriver_Alarming");
+    put_attribute(out, ID_SUBSCRIPTION_REFERENCE_TRIGGER_MODE, S7COMMPLUS_DT_USINT);
+    s7cp_buf_u8(out, 3);
+    s7cp_buf_u8(out, 0xA3);
+    s7cp_buf_vlq_u32(out, ID_ALARM_SUBSCRIPTION_REF_ALARM_DOMAIN);
+    s7cp_buf_u8(out, 0x10);
+    s7cp_buf_u8(out, S7COMMPLUS_DT_UINT);
+    s7cp_buf_vlq_u32(out, 10);
+    for (int zero = 0; zero < 10; zero++) s7cp_buf_u16(out, 0);
+    if (full) {
+        s7cp_buf_u8(out, 0xA3);
+        s7cp_buf_vlq_u32(out, ID_ALARM_SUBSCRIPTION_REF_ALARM_DOMAIN_FILTER);
+        s7cp_buf_u8(out, 0x20);
+        s7cp_buf_u8(out, S7COMMPLUS_DT_UINT);
+        if (domains == NULL) {
+            s7cp_buf_vlq_u32(out, 1);
+            s7cp_buf_u16(out, 0xFFFF);
+        } else {
+            s7cp_buf_vlq_u32(out, (uint32_t)domain_count);
+            for (size_t index = 0; index < domain_count; index++) s7cp_buf_u16(out, domains[index]);
+        }
+        s7cp_buf_u8(out, 0xA3);
+        s7cp_buf_vlq_u32(out, ID_ALARM_SUBSCRIPTION_REF_TEXT_LANGUAGES);
+        s7cp_buf_u8(out, 0x20);
+        s7cp_buf_u8(out, S7COMMPLUS_DT_UDINT);
+        size_t languages = language_ids == NULL ? 0 : language_count;
+        s7cp_buf_vlq_u32(out, (uint32_t)languages);
+        for (size_t index = 0; index < languages; index++) s7cp_buf_vlq_u32(out, language_ids[index]);
+        put_attribute(out, ID_ALARM_SUBSCRIPTION_REF_SEND_TEXTS, S7COMMPLUS_DT_BOOL);
+        s7cp_buf_u8(out, 1);
+    }
+    s7cp_buf_u8(out, 0xA4);
+    s7cp_buf_vlq_u32(out, ID_ALARM_SUBSCRIPTION_REF_ITS_ALARM_SUBSYSTEM);
+    s7cp_buf_u32(out, ID_ALARM_SUBSYSTEM_RID);
+    s7cp_buf_u8(out, 0xA2);
+    s7cp_buf_u8(out, 0xA2);
+    s7cp_buf_u32(out, 0);
+}
+
+void s7cp_encode_alarm_explore_request(s7cp_buf *out) {
+    static const uint32_t attributes[] = {2670, 2671, 2672, 2673, 2677, 4079, 7813, 233, 7917, 2715};
+    s7cp_buf_u32(out, ID_ALARM_SUBSYSTEM_RID);
+    s7cp_buf_vlq_u32(out, ID_ALARM_SUBSYSTEM_UPDATE_RELEVANT_DAI);
+    s7cp_buf_append(out, "\x01\x01\x00\x00", 4);
+    s7cp_buf_vlq_u32(out, (uint32_t)(sizeof attributes / sizeof attributes[0]));
+    for (size_t index = 0; index < sizeof attributes / sizeof attributes[0]; index++) {
+        s7cp_buf_vlq_u32(out, attributes[index]);
+    }
+    s7cp_buf_u32(out, 0);
+    s7cp_buf_u8(out, 0);
 }
