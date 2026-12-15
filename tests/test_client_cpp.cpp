@@ -153,6 +153,25 @@ int main() {
         CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
     }
 
+    // Block properties: a reply holding DB40 with a number, a title and a type-info RID.
+    std::vector<std::uint8_t> block = {0x00, 0xa1, 0x8a, 0x0e, 0x00, 0x28, 0x94, 0x0e, 0x00, 0x00,
+                                       0xa3, 0x93, 0x59, 0x00, 0x03, 0x00, 0x28,
+                                       0xa3, 0xa1, 0x3f, 0x40, 0x15, 0x88, 0x0a, 0x01, 'T', 0x00,
+                                       0xa3, 0xbd, 0x19, 0x00, 0x12, 0x92, 0x00, 0x00, 0x28, 0xa2};
+    s7commplus_block_properties raw_properties;
+    CHECK(s7commplus_parse_block_properties(block.data(), block.size(), 0x8a0e0028, &raw_properties) == S7COMMPLUS_OK);
+    auto properties = s7commplus::BlockProperties::take(raw_properties);
+    CHECK(properties.number == std::optional<std::uint64_t>(40) && properties.block_type == std::optional<std::string>("DB"));
+    CHECK(properties.title.size() == 1 && properties.title[0].first == "en-US" && properties.title[0].second == "T");
+    CHECK(properties.db_kind == S7COMMPLUS_DB_KIND_GLOBAL && properties.type_info_rid == std::optional<std::uint32_t>(0x92000028));
+    CHECK(!properties.language_name() && !properties.author);
+    try {
+        client.block_properties("Recipe");
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+
     std::puts("client C++ tests passed");
     return 0;
 }

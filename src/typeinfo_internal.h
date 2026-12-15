@@ -36,6 +36,10 @@ s7commplus_status s7cp_build_variables_timed(const uint8_t *explore_reply, size_
  * object or attribute is absent, or the reply does not parse. */
 int s7cp_find_type_info_time(const uint8_t *payload, size_t size, uint32_t relation_id, s7cp_buf *time);
 
+/* Read one PObject from its 0xA1 to its 0xA2 (or the end of the input), as s7commplus
+ * typeinfo.parse_object does, and drop it. */
+s7commplus_status s7cp_skip_object(s7cp_reader *reader);
+
 /* Most tree nodes a tag-list walk visits before it fails with S7COMMPLUS_ERR_TOO_LONG
  * (4 million; arrays expand to one node per element). Tests lower it. */
 extern size_t s7cp_typeinfo_node_limit;

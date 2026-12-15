@@ -436,6 +436,13 @@ static s7commplus_status parse_object(s7cp_reader *reader, ti_object *object, un
     return status;
 }
 
+s7commplus_status s7cp_skip_object(s7cp_reader *reader) {
+    ti_object object;
+    s7commplus_status status = parse_object(reader, &object, 0);
+    free_object(&object);
+    return status;
+}
+
 static const ti_object *find_container(const ti_object *objects, size_t count) {
     for (size_t i = 0; i < count; i++) {
         if (objects[i].class_id == CLASS_OMS_TYPE_INFO_CONTAINER) return &objects[i];

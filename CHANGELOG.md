@@ -19,6 +19,7 @@ The first release.
 - Reconnect, resubscribe and automatic reconnect of reads
 - zlib decompression of the PLC's XML metadata with the Siemens preset dictionaries
   (loaded at runtime from a directory, not shipped) and `s7commplus_explore_xml`
+- Block properties: sizes, times, titles, comments, the IdentES header and a data block's kind
 - Header-only C++17 wrapper
 - `s7commplus-cli` command-line client
 - CMake package (`find_package(s7commplus)`), pkg-config file and Doxygen API reference

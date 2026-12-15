@@ -21,6 +21,7 @@ endif()
 
 add_library(s7commplus
   src/blob.c
+  src/block.c
   src/buffer.c
   src/client.c
   src/codec.c
@@ -39,7 +40,8 @@ add_library(s7commplus
   src/tree.c
   src/typeinfo.c
   src/values.c
-  src/vlq.c)
+  src/vlq.c
+  src/xml.c)
 add_library(s7commplus::s7commplus ALIAS s7commplus)
 target_include_directories(s7commplus PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
                                              $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
@@ -166,6 +168,10 @@ if(PROJECT_IS_TOP_LEVEL)
   target_link_libraries(test_blob PRIVATE s7commplus)
   target_include_directories(test_blob PRIVATE src)
   add_test(NAME blob COMMAND test_blob)
+  add_executable(test_block tests/test_block.c)
+  target_link_libraries(test_block PRIVATE s7commplus)
+  target_include_directories(test_block PRIVATE src)
+  add_test(NAME block COMMAND test_block)
   add_executable(test_device tests/test_device.c)
   target_link_libraries(test_device PRIVATE s7commplus)
   target_include_directories(test_device PRIVATE src)

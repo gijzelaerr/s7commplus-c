@@ -1,5 +1,6 @@
 #include "s7commplus/client.h"
 #include "s7commplus/blob.h"
+#include "s7commplus/block.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -1979,6 +1980,85 @@ s7commplus_status s7commplus_explore_xml(s7commplus_client *client, uint32_t exp
     free(reply);
     if (status != S7COMMPLUS_OK) return fail(client, status, "cannot decompress the EXPLORE reply");
     return S7COMMPLUS_OK;
+}
+
+/* --- Block properties (s7commplus block_properties) --- */
+
+static s7commplus_status explore_block(s7commplus_client *client, uint32_t rid, s7commplus_block_properties *properties) {
+    uint8_t *reply = NULL;
+    size_t size = 0;
+    S7CP_TRY(s7commplus_explore(client, rid, s7commplus_block_property_attributes,
+                                s7commplus_block_property_attribute_count, &reply, &size));
+    s7commplus_status status = s7commplus_parse_block_properties(reply, size, rid, properties);
+    free(reply);
+    if (status != S7COMMPLUS_OK) return fail(client, status, "malformed properties of block 0x%08x", rid);
+    return S7COMMPLUS_OK;
+}
+
+static int block_class(s7commplus_block_type type, uint32_t class_id) {
+    switch (type) {
+    case S7COMMPLUS_BLOCK_DB: return class_id == 2574u;
+    case S7COMMPLUS_BLOCK_FB: return class_id == 2578u;
+    case S7COMMPLUS_BLOCK_FC: return class_id == 2579u;
+    case S7COMMPLUS_BLOCK_OB: return class_id == 2640u || class_id == 2647u;
+    }
+    return 0;
+}
+
+static const char *block_type_name(s7commplus_block_type type) {
+    static const char *const NAMES[] = {"DB", "FB", "FC", "OB"};
+    return (unsigned)type < 4 ? NAMES[type] : "?";
+}
+
+/* Find a block among the program objects by name (or, when name is NULL, number). */
+static s7commplus_status find_block(s7commplus_client *client, s7commplus_block_type type, const char *name,
+                                    uint32_t number, uint32_t *rid) {
+    s7commplus_program_object *objects = NULL;
+    size_t count = 0;
+    S7CP_TRY(type == S7COMMPLUS_BLOCK_DB ? s7commplus_list_datablocks(client, &objects, &count)
+                                         : s7commplus_program_objects(client, &objects, &count));
+    int found = 0;
+    for (size_t i = 0; i < count && !found; i++) {
+        const s7commplus_program_object *object = &objects[i];
+        int match = type == S7COMMPLUS_BLOCK_DB ? s7commplus_program_object_is_datablock(object)
+                                                : block_class(type, object->class_id);
+        if (match && name != NULL) match = strcmp(object->name, name) == 0;
+        else if (match) match = object->has_block_number && object->block_number == number;
+        if (match) {
+            *rid = object->rid;
+            found = 1;
+        }
+    }
+    s7commplus_program_objects_free(objects, count);
+    if (found) return S7COMMPLUS_OK;
+    if (name != NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no %s named %s", block_type_name(type), name);
+    return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no %s numbered %u", block_type_name(type), (unsigned)number);
+}
+
+s7commplus_status s7commplus_block_properties_by_number(s7commplus_client *client, s7commplus_block_type type,
+                                                        uint32_t number, s7commplus_block_properties *properties) {
+    if (properties == NULL || (unsigned)type > S7COMMPLUS_BLOCK_OB) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no block type or no place for the properties");
+    }
+    memset(properties, 0, sizeof *properties);
+    if (number == 0 || number > 0xffffu) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "%s number %u is not 1 to 65535", block_type_name(type),
+                    (unsigned)number);
+    }
+    uint32_t rid = S7CP_ID_DB_ACCESS_AREA_BASE | number;
+    if (type != S7COMMPLUS_BLOCK_DB) S7CP_TRY(find_block(client, type, NULL, number, &rid));
+    return explore_block(client, rid, properties);
+}
+
+s7commplus_status s7commplus_block_properties_by_name(s7commplus_client *client, s7commplus_block_type type,
+                                                      const char *name, s7commplus_block_properties *properties) {
+    if (properties == NULL || name == NULL || (unsigned)type > S7COMMPLUS_BLOCK_OB) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no block type, name or place for the properties");
+    }
+    memset(properties, 0, sizeof *properties);
+    uint32_t rid;
+    S7CP_TRY(find_block(client, type, name, 0, &rid));
+    return explore_block(client, rid, properties);
 }
 
 /* --- The program and its tags --- */

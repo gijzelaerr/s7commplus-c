@@ -118,6 +118,23 @@ if (s7commplus_explore_xml(client, 0, NULL, 0, &xml) == S7COMMPLUS_OK && xml != 
 }
 ```
 
+### Block properties
+
+```c
+#include <s7commplus/block.h>
+
+s7commplus_block_properties p;
+if (s7commplus_block_properties_by_name(client, S7COMMPLUS_BLOCK_DB, "Recipe", &p) == S7COMMPLUS_OK) {
+    printf("DB%llu, %llu bytes load memory, %s\n", (unsigned long long)p.number,
+           (unsigned long long)p.load_memory, s7commplus_db_kind_name(p.db_kind));
+    s7commplus_block_properties_free(&p);
+}
+```
+
+`s7commplus_block_properties_by_number()` takes a number; FBs, FCs and OBs are found among
+the program objects first. The author, family, version and the data block's kind come from
+the block's IdentES document, which needs the preset dictionaries loaded.
+
 `s7commplus_decompress_blob()`, `s7commplus_find_and_decompress()`,
 `s7commplus_next_preset_header()` and `s7commplus_find_preset_stream()` work on EXPLORE replies
 you already have, as the Python client's `blob_decompressor` functions do.

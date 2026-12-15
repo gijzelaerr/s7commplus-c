@@ -16,6 +16,9 @@
  *   device                                 ORDER<TAB>FIRMWARE<TAB>NAME<TAB>FAMILY ("-" when unknown)
  *   session-info                           "oms SYSTEM PROJECT", "role 0x...", "roles 0x...",
  *                                          "secured yes|no" ("-" where the PLC sent none)
+ *   block-properties TYPE NAME|NUMBER       a block's properties (TYPE: DB, FB, FC or OB), one
+ *                                          "FIELD<TAB>VALUE" line each, absent ones left out;
+ *                                          title and comment lines carry LANGUAGE<TAB>TEXT
  *   program-changed                        browse again if the PLC program changed: "changed"
  *                                          or "unchanged"
  *   reconnect                              a new session with the same options; prints
@@ -88,6 +91,7 @@
 #include <string.h>
 
 #include "s7commplus/blob.h"
+#include "s7commplus/block.h"
 #include "s7commplus/client.h"
 
 static int usage(void) {
@@ -360,6 +364,51 @@ static int run(s7commplus_client *client, int argc, char **argv) {
         if (s7commplus_client_server_session_roles(client, &roles)) printf("roles 0x%08lx\n", (unsigned long)roles);
         else puts("roles -");
         printf("secured %s\n", s7commplus_client_secured_session(client) ? "yes" : "no");
+        return 0;
+    }
+    if (strcmp(command, "block-properties") == 0 && argc == 3) {
+        static const char *const TYPES[] = {"DB", "FB", "FC", "OB"};
+        int type = -1;
+        for (int i = 0; i < 4; i++) {
+            if (strcmp(argv[1], TYPES[i]) == 0) type = i;
+        }
+        if (type < 0) return usage();
+        s7commplus_block_properties p;
+        char *end;
+        unsigned long block_number = strtoul(argv[2], &end, 10);
+        if (*argv[2] != '\0' && *end == '\0') {
+            status = s7commplus_block_properties_by_number(client, (s7commplus_block_type)type, (uint32_t)block_number, &p);
+        } else {
+            status = s7commplus_block_properties_by_name(client, (s7commplus_block_type)type, argv[2], &p);
+        }
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        if (p.name != NULL) printf("name\t%s\n", p.name);
+        if (p.has_number) printf("number\t%llu\n", (unsigned long long)p.number);
+        if (p.has_language) {
+            const char *language = s7commplus_block_language_name((uint32_t)p.language);
+            printf("language\t%llu\t%s\n", (unsigned long long)p.language, language != NULL ? language : "-");
+        }
+        if (p.has_load_memory) printf("load_memory\t%llu\n", (unsigned long long)p.load_memory);
+        if (p.has_work_memory) printf("work_memory\t%llu\n", (unsigned long long)p.work_memory);
+        if (p.has_block_modified) printf("block_modified\t%llu\n", (unsigned long long)p.block_modified_ns);
+        if (p.has_interface_modified) printf("interface_modified\t%llu\n", (unsigned long long)p.interface_modified_ns);
+        if (p.has_data_modified) printf("data_modified\t%llu\n", (unsigned long long)p.data_modified_ns);
+        if (p.has_last_loaded) printf("last_loaded\t%llu\n", (unsigned long long)p.last_loaded_ns);
+        for (size_t i = 0; i < p.title_count; i++) printf("title\t%s\t%s\n", p.titles[i].language, p.titles[i].text);
+        for (size_t i = 0; i < p.comment_count; i++) {
+            printf("comment\t%s\t%s\n", p.comments[i].language, p.comments[i].text);
+        }
+        if (p.author != NULL) printf("author\t%s\n", p.author);
+        if (p.family != NULL) printf("family\t%s\n", p.family);
+        if (p.user_defined_id != NULL) printf("user_defined_id\t%s\n", p.user_defined_id);
+        if (p.version != NULL) printf("version\t%s\n", p.version);
+        if (p.block_type != NULL) printf("block_type\t%s\n", p.block_type);
+        if (p.db_kind != S7COMMPLUS_DB_KIND_NONE) printf("db_kind\t%s\n", s7commplus_db_kind_name(p.db_kind));
+        if (p.db_type_name != NULL) printf("db_type_name\t%s\n", p.db_type_name);
+        if (p.has_db_type_number) printf("db_type_number\t%lld\n", (long long)p.db_type_number);
+        if (p.datablock_type != NULL) printf("datablock_type\t%s\n", p.datablock_type);
+        if (p.has_type_info_rid) printf("type_info_rid\t0x%08x\n", (unsigned)p.type_info_rid);
+        s7commplus_block_properties_free(&p);
         return 0;
     }
     if (strcmp(command, "program-changed") == 0 && argc == 1) {
