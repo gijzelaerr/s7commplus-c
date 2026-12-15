@@ -1,4 +1,5 @@
-// C++17 wrapper over the type-information decoders.
+/// @file
+/// C++17 wrapper over the type-information decoders.
 #pragma once
 
 #include <cstddef>
@@ -12,7 +13,7 @@
 
 namespace s7commplus {
 
-// A vartype entry; `offset_info` copies its POffsetInfoType bytes.
+/// A vartype entry; `offset_info` copies its POffsetInfoType bytes.
 struct Vartype {
     std::uint32_t lid = 0;
     std::uint32_t symbol_crc = 0;
@@ -38,7 +39,7 @@ inline Decoded<std::vector<Vartype>> decode_vartype_list(const std::uint8_t* dat
     return {std::move(out), consumed};
 }
 
-// The raw bytes of each name (the PLC does not promise UTF-8).
+/// The raw bytes of each name (the PLC does not promise UTF-8).
 inline Decoded<std::vector<std::string>> decode_varname_list(const std::uint8_t* data, std::size_t size) {
     s7commplus_varname* names = nullptr;
     std::size_t count = 0, consumed = 0;

@@ -1,5 +1,12 @@
-cmake_minimum_required(VERSION 3.16)
-project(s7commplus VERSION 0.0.1 LANGUAGES C)
+cmake_minimum_required(VERSION 3.21...3.31)
+project(s7commplus
+  VERSION 0.1.0
+  DESCRIPTION "An unofficial S7CommPlus client for Siemens S7-1200 and S7-1500 PLCs"
+  HOMEPAGE_URL "https://github.com/gijzelaerr/s7commplus-c"
+  LANGUAGES C)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 option(S7COMMPLUS_CXX "Build the C++17 wrapper, its tests and its decoder oracle" ON)
 set(S7COMMPLUS_TLS "AUTO" CACHE STRING "TLS through OpenSSL: ON, OFF or AUTO (when OpenSSL is found)")
@@ -29,7 +36,13 @@ add_library(s7commplus
   src/tree.c
   src/typeinfo.c
   src/vlq.c)
-target_include_directories(s7commplus PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+add_library(s7commplus::s7commplus ALIAS s7commplus)
+target_include_directories(s7commplus PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+                                             $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
+                                             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+set_target_properties(s7commplus PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}
+                                            WINDOWS_EXPORT_ALL_SYMBOLS ON)
+configure_file(include/s7commplus/version.h.in include/s7commplus/version.h @ONLY)
 target_compile_options(s7commplus PRIVATE ${S7COMMPLUS_C_WARNINGS})
 if(WIN32)
   target_link_libraries(s7commplus PUBLIC ws2_32 bcrypt)
@@ -68,7 +81,9 @@ if(S7COMMPLUS_CXX)
     set(S7COMMPLUS_CXX_WARNINGS -Wall -Wextra -Wpedantic -Werror)
   endif()
   add_library(s7commplus_cpp INTERFACE)
+  add_library(s7commplus::cpp ALIAS s7commplus_cpp)
   target_link_libraries(s7commplus_cpp INTERFACE s7commplus)
+  target_compile_features(s7commplus_cpp INTERFACE cxx_std_17)
   add_executable(s7commplus-decode-oracle-cpp tools/decode_oracle_cpp.cpp)
   target_link_libraries(s7commplus-decode-oracle-cpp PRIVATE s7commplus_cpp)
   target_compile_options(s7commplus-decode-oracle-cpp PRIVATE ${S7COMMPLUS_CXX_WARNINGS})
@@ -76,6 +91,43 @@ if(S7COMMPLUS_CXX)
   target_link_libraries(s7commplus-example-cpp PRIVATE s7commplus_cpp)
   target_compile_options(s7commplus-example-cpp PRIVATE ${S7COMMPLUS_CXX_WARNINGS})
 endif()
+
+# Installation: the library, the headers, the CLI and a CMake package, so that
+# find_package(s7commplus) gives s7commplus::s7commplus (C) and s7commplus::cpp (C++).
+set(S7COMMPLUS_INSTALL_TARGETS s7commplus)
+if(S7COMMPLUS_CXX)
+  list(APPEND S7COMMPLUS_INSTALL_TARGETS s7commplus_cpp)
+  set_target_properties(s7commplus_cpp PROPERTIES EXPORT_NAME cpp)
+endif()
+install(TARGETS ${S7COMMPLUS_INSTALL_TARGETS} EXPORT s7commplus-targets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS s7commplus-cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY include/s7commplus DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/include/s7commplus/version.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/s7commplus)
+set(S7COMMPLUS_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/s7commplus)
+install(EXPORT s7commplus-targets NAMESPACE s7commplus:: DESTINATION ${S7COMMPLUS_CMAKE_DIR})
+if(OpenSSL_FOUND)
+  set(S7COMMPLUS_WITH_OPENSSL ON)
+  set(S7COMMPLUS_PC_REQUIRES "libssl libcrypto")
+else()
+  set(S7COMMPLUS_WITH_OPENSSL OFF)
+  set(S7COMMPLUS_PC_REQUIRES "")
+endif()
+configure_package_config_file(cmake/s7commplus-config.cmake.in
+                              ${CMAKE_CURRENT_BINARY_DIR}/s7commplus-config.cmake
+                              INSTALL_DESTINATION ${S7COMMPLUS_CMAKE_DIR})
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/s7commplus-config-version.cmake
+                                 COMPATIBILITY SameMinorVersion)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/s7commplus-config.cmake
+              ${CMAKE_CURRENT_BINARY_DIR}/s7commplus-config-version.cmake
+        DESTINATION ${S7COMMPLUS_CMAKE_DIR})
+configure_file(cmake/s7commplus.pc.in ${CMAKE_CURRENT_BINARY_DIR}/s7commplus.pc @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/s7commplus.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+install(FILES LICENSE LICENSE-HarpoS7 DESTINATION ${CMAKE_INSTALL_DOCDIR})
 
 if(PROJECT_IS_TOP_LEVEL)
   enable_testing()

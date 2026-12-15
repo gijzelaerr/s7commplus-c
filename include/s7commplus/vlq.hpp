@@ -1,4 +1,5 @@
-// C++17 wrapper over the C VLQ decoders: the same rules, exceptions instead of status codes.
+/// @file
+/// C++17 wrapper over the C VLQ decoders: the same rules, exceptions instead of status codes.
 #pragma once
 
 #include <cstddef>

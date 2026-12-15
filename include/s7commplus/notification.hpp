@@ -1,4 +1,5 @@
-// C++17 wrapper over the notification decoders: value types that own their data.
+/// @file
+/// C++17 wrapper over the notification decoders: value types that own their data.
 #pragma once
 
 #include <cstddef>
@@ -14,10 +15,10 @@
 namespace s7commplus {
 
 struct NotificationItem {
-    std::uint8_t status = 0;  // S7COMMPLUS_ITEM_*
+    std::uint8_t status = 0;  ///< S7COMMPLUS_ITEM_*
     std::uint32_t reference = 0;
     std::uint8_t datatype = 0;
-    std::vector<std::uint8_t> value;  // decode_pvalue_to_bytes of the value
+    std::vector<std::uint8_t> value;  ///< decode_pvalue_to_bytes of the value
     bool is_value() const noexcept {
         return status == S7COMMPLUS_ITEM_VALUE || status == S7COMMPLUS_ITEM_VALUE_VLQ;
     }
@@ -29,10 +30,10 @@ struct Notification {
     std::uint32_t sequence_number = 0;
     std::optional<std::uint64_t> timestamp_us;
     std::uint8_t change_counter = 0;
-    std::vector<NotificationItem> items;  // in the order of the notification
+    std::vector<NotificationItem> items;  ///< in the order of the notification
 
-    // Values and errors by reference, the last item of a reference winning, as the
-    // reference's SubscriptionNotification.values and .errors.
+    /// Values and errors by reference, the last item of a reference winning, as the
+    /// reference's SubscriptionNotification.values and .errors.
     std::map<std::uint32_t, std::vector<std::uint8_t>> values() const {
         std::map<std::uint32_t, std::vector<std::uint8_t>> out;
         for (const auto& item : items)
@@ -66,7 +67,7 @@ struct AlarmText {
     std::uint32_t language_id = 0;
     std::string info_text;
     std::string alarm_text;
-    std::vector<std::string> additional_texts;  // text ids 3 to 11
+    std::vector<std::string> additional_texts;  ///< text ids 3 to 11
 };
 
 struct AlarmValue {
@@ -86,7 +87,7 @@ struct Alarm {
     std::optional<std::uint64_t> acknowledge_timestamp;
     std::vector<std::uint8_t> hmi_info;
     std::vector<AlarmValue> associated_values;
-    std::vector<AlarmText> texts;  // in the order of the PLC's first text of each language
+    std::vector<AlarmText> texts;  ///< in the order of the PLC's first text of each language
 
     static Alarm from(const s7commplus_alarm& a) {
         Alarm out;
@@ -144,7 +145,7 @@ inline Decoded<Notification> decode_notification(const std::uint8_t* data, std::
     return {std::move(out), consumed};
 }
 
-// `language_ids` empty: every language.
+/// `language_ids` empty: every language.
 inline Decoded<AlarmNotification> decode_alarm_notification(const std::uint8_t* data, std::size_t size,
                                                             const std::vector<std::uint32_t>& language_ids = {}) {
     s7commplus_alarm_notification* n = nullptr;

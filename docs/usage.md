@@ -1,0 +1,155 @@
+# Usage guide
+
+Every C function returns an `s7commplus_status`. After a failure,
+`s7commplus_client_last_error()` describes it, and for `S7COMMPLUS_ERR_PLC`
+`s7commplus_client_last_return_value()` holds the PLC's return value. The C++ wrapper
+throws `s7commplus::Error` instead, which carries both.
+
+A client holds one session with one PLC and is not thread-safe: use it from one thread at
+a time.
+
+## Connecting
+
+```c
+s7commplus_connect_options options;
+s7commplus_connect_options_init(&options);
+options.host = "192.168.0.1";
+
+s7commplus_client *client = s7commplus_client_new();
+if (s7commplus_client_connect(client, &options) != S7COMMPLUS_OK) {
+    fprintf(stderr, "%s\n", s7commplus_client_last_error(client));
+}
+/* ... */
+s7commplus_client_free(client); /* disconnects */
+```
+
+The client negotiates the protocol version with the PLC:
+
+| PLC | Options |
+|---|---|
+| S7-1200/1500 with old firmware (V1) | none |
+| S7-1200/1500 V1 with the SessionKey handshake | none; the client recognises the key family from the PLC's reply |
+| V2 and V3 PLCs with TLS | `use_tls = 1` |
+
+`s7commplus_client_protocol_version()`, `s7commplus_client_tls_active()` and
+`s7commplus_client_session_key_fingerprint()` tell what was negotiated.
+
+### TLS
+
+```c
+options.use_tls = 1;
+options.tls_ca_file = "plc-ca.pem";          /* verify the PLC certificate and host name */
+options.tls_cert_fingerprint = "AB:CD:...";  /* or pin the certificate's SHA-256 */
+options.tls_cert_file = "client.pem";        /* a client certificate, if the PLC asks for one */
+options.tls_key_file = "client-key.pem";
+```
+
+Without a CA file or a fingerprint the PLC's certificate is not verified, which a
+self-signed PLC certificate often requires; pin its fingerprint where you can.
+
+### Passwords
+
+Set `options.password`, and for a UMAC user `options.username`, and `connect()`
+legitimates the session (over TLS or after a V1 SessionKey handshake). Or call
+`s7commplus_client_authenticate()` later. A refused password returns
+`S7COMMPLUS_ERR_AUTH`; `s7commplus_client_protection_level()` reports the access level
+afterwards.
+
+### SessionKey
+
+V1 SessionKey sessions renew their key every 25 minutes by default
+(`session_key_renewal_ms`; a negative value turns it off), or on demand with
+`s7commplus_client_renew_session_key()`. When a PLC names only its key family, the client
+tries the family's known public keys; `session_key_fingerprint` picks one explicitly.
+
+## Reading and writing
+
+By byte offset in a data block or a memory area:
+
+```c
+uint8_t data[4];
+s7commplus_db_read(client, 1, 0, data, sizeof data);
+s7commplus_db_write(client, 1, 0, data, sizeof data);
+s7commplus_area_read(client, S7COMMPLUS_AREA_M, 0, data, sizeof data);
+```
+
+`s7commplus_db_read_multi()` and `s7commplus_db_write_multi()` take many items at once and
+split them into as many requests as the batch limits allow
+(`s7commplus_client_set_batch_limits()`); each item gets its own status.
+
+Symbolic access takes the access area and the LIDs of a tag, as `browse` lists them:
+`s7commplus_read_symbolic()` and `s7commplus_write_symbolic()`.
+`s7commplus_parse_access_sequence()` turns a text such as `8A0E0005.A.1` into that address.
+
+## Browsing
+
+```c
+s7commplus_variable *variables;
+size_t count;
+if (s7commplus_browse(client, &variables, &count) == S7COMMPLUS_OK) {
+    for (size_t i = 0; i < count; i++)
+        printf("%s %s\n", variables[i].name, variables[i].access_sequence);
+    s7commplus_variables_free(variables, count);
+}
+```
+
+Names follow the Python client: `DB5.motor.speed`, `DB41.aBool2d[0,2]`.
+`s7commplus_program_objects()` and `s7commplus_list_datablocks()` list the program's blocks,
+and `s7commplus_explore()` sends a raw EXPLORE request.
+
+## Subscriptions
+
+The PLC sends the initial values, then each change:
+
+```c
+uint32_t lids[] = {0xA};
+s7commplus_subscription_item item = {0};
+item.access_area = 0x8A0E0005; /* DB5 */
+item.lids = lids;
+item.lid_count = 1;
+uint32_t id;
+s7commplus_client_create_subscription(client, &item, 1, NULL, &id);
+
+s7commplus_notification *n;
+if (s7commplus_client_receive_notification(client, id, 1000, &n) == S7COMMPLUS_OK) {
+    /* n->items: the reference and the value's bytes */
+    s7commplus_notification_free(n);
+}
+s7commplus_client_delete_subscription(client, id);
+```
+
+Notifications that arrive while a request waits for its reply are kept, and credit is
+granted as the Python client does. `s7commplus_client_subscription_diagnostics()` counts
+queued, dropped and missed notifications.
+
+## Alarms
+
+`s7commplus_client_create_alarm_subscription()` and
+`s7commplus_client_receive_alarm_notification()` follow alarms as they change, and
+`s7commplus_client_read_alarms()` reads the active alarms without a subscription. Alarm
+texts are UTF-8, in the languages you ask for, with their `@N%fmt@` placeholders filled
+from the alarm's values.
+
+## C++
+
+The wrapper in `<s7commplus/s7commplus.hpp>` maps each C call onto a method of
+`s7commplus::Client`, with `std::vector` and `std::string` instead of buffers and RAII
+instead of free functions:
+
+```cpp
+s7commplus::ConnectOptions options;
+options.host = "192.168.0.1";
+options.use_tls = true;
+options.password = "secret";
+
+s7commplus::Client client;
+client.connect(options);
+for (const auto &variable : client.browse())
+    std::cout << variable.name << '\n';
+
+auto item = s7commplus::SubscriptionItem::from_access_sequence("8A0E0005.A");
+auto id = client.create_subscription({item});
+auto notification = client.receive_notification(id, 1000);
+```
+
+See [`examples/read_write.cpp`](../examples/read_write.cpp) for a complete program.

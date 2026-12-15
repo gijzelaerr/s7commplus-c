@@ -1,4 +1,6 @@
-/* The S7CommPlus client.
+/**
+ * @file
+ * The S7CommPlus client.
  *
  * One client holds one session with one PLC. It is not thread-safe: use it from one thread
  * at a time. Every function returns a status; after a failure,
@@ -28,59 +30,59 @@ typedef struct s7commplus_client s7commplus_client;
 
 typedef struct s7commplus_connect_options {
     const char *host;
-    uint16_t port;               /* 0: 102 */
-    int timeout_ms;              /* TCP connect and the whole handshake; 0: 5000 */
-    int request_timeout_ms;      /* each request after the handshake; 0: timeout_ms */
-    const char *remote_tsap;     /* called TSAP; NULL: "SIMATIC-ROOT-HMI" */
-    int use_tls;                 /* InitSSL, then TLS inside COTP (V2 and V3 PLCs) */
-    const char *tls_ca_file;     /* PEM; verifies the PLC certificate and host name when set */
-    const char *tls_cert_file;   /* PEM client certificate, with tls_key_file */
+    uint16_t port;               /**< 0: 102 */
+    int timeout_ms;              /**< TCP connect and the whole handshake; 0: 5000 */
+    int request_timeout_ms;      /**< each request after the handshake; 0: timeout_ms */
+    const char *remote_tsap;     /**< called TSAP; NULL: "SIMATIC-ROOT-HMI" */
+    int use_tls;                 /**< InitSSL, then TLS inside COTP (V2 and V3 PLCs) */
+    const char *tls_ca_file;     /**< PEM; verifies the PLC certificate and host name when set */
+    const char *tls_cert_file;   /**< PEM client certificate, with tls_key_file */
     const char *tls_key_file;
-    const char *tls_cert_fingerprint; /* expected SHA-256 of the PLC certificate, hex (":", "-", " " allowed) */
-    const char *password;        /* legitimate with it after connecting: over TLS, or with a V1 SessionKey */
-    const char *username;        /* with password: a UMAC user of the new exchange; NULL or "" for the access-level password */
-    /* V1 SessionKey (S7-1200/1500 without TLS): the public key "FF:HHHHHHHHHHHHHHHH" to use
+    const char *tls_cert_fingerprint; /**< expected SHA-256 of the PLC certificate, hex (":", "-", " " allowed) */
+    const char *password;        /**< legitimate with it after connecting: over TLS, or with a V1 SessionKey */
+    const char *username;        /**< with password: a UMAC user of the new exchange; NULL or "" for the access-level password */
+    /** V1 SessionKey (S7-1200/1500 without TLS): the public key "FF:HHHHHHHHHHHHHHHH" to use
      * when the PLC names only its key family; NULL tries the family's bundled keys. */
     const char *session_key_fingerprint;
-    long session_key_renewal_ms; /* renew the SessionKey this often; 0: every 25 minutes, < 0: never */
-    const uint8_t *test_key2;    /* 24 bytes; emulator tests only: a fixed key2 instead of a random one */
+    long session_key_renewal_ms; /**< renew the SessionKey this often; 0: every 25 minutes, < 0: never */
+    const uint8_t *test_key2;    /**< 24 bytes; emulator tests only: a fixed key2 instead of a random one */
 } s7commplus_connect_options;
 
-/* Fill `options` with the defaults; set at least `host`. */
+/** Fill `options` with the defaults; set at least `host`. */
 void s7commplus_connect_options_init(s7commplus_connect_options *options);
 
 s7commplus_client *s7commplus_client_new(void);
-/* Disconnect and free. NULL is allowed. */
+/** Disconnect and free. NULL is allowed. */
 void s7commplus_client_free(s7commplus_client *client);
 
-/* COTP connection, InitSSL and TLS when asked for, CreateObject and the session setup. */
+/** COTP connection, InitSSL and TLS when asked for, CreateObject and the session setup. */
 s7commplus_status s7commplus_client_connect(s7commplus_client *client, const s7commplus_connect_options *options);
-/* The public key of the V1 SessionKey in use ("FF:HHHHHHHHHHHHHHHH"), or NULL without one. */
+/** The public key of the V1 SessionKey in use ("FF:HHHHHHHHHHHHHHHH"), or NULL without one. */
 const char *s7commplus_client_session_key_fingerprint(const s7commplus_client *client);
-/* Renew the V1 SessionKey now (the client also does it by itself, see session_key_renewal_ms). */
+/** Renew the V1 SessionKey now (the client also does it by itself, see session_key_renewal_ms). */
 s7commplus_status s7commplus_client_renew_session_key(s7commplus_client *client);
-/* DeleteObject (best effort) and close. Safe to call when not connected. */
+/** DeleteObject (best effort) and close. Safe to call when not connected. */
 void s7commplus_client_disconnect(s7commplus_client *client);
 
 int s7commplus_client_connected(const s7commplus_client *client);
-/* The protocol version data requests use (1, 2 or 3), 0 when not connected. */
+/** The protocol version data requests use (1, 2 or 3), 0 when not connected. */
 int s7commplus_client_protocol_version(const s7commplus_client *client);
 uint32_t s7commplus_client_session_id(const s7commplus_client *client);
 int s7commplus_client_tls_active(const s7commplus_client *client);
-/* The device string of the PLC's ServerSessionVersion ("1;6ES7 512-1DK01-0AB0 ;V2.9"),
+/** The device string of the PLC's ServerSessionVersion ("1;6ES7 512-1DK01-0AB0 ;V2.9"),
  * or "" when it sent none. Valid until the next connect or disconnect. */
 const char *s7commplus_client_device_string(const s7commplus_client *client);
-/* The SHA-256 of the PLC's TLS certificate; S7COMMPLUS_ERR_TLS without TLS. */
+/** The SHA-256 of the PLC's TLS certificate; S7COMMPLUS_ERR_TLS without TLS. */
 s7commplus_status s7commplus_client_peer_certificate_fingerprint(s7commplus_client *client, uint8_t out[32]);
-/* The TLS OMS exporter secret (RFC 8446 exporter "EXPERIMENTAL_OMS", 32 bytes). */
+/** The TLS OMS exporter secret (RFC 8446 exporter "EXPERIMENTAL_OMS", 32 bytes). */
 s7commplus_status s7commplus_client_oms_secret(s7commplus_client *client, uint8_t out[32]);
 
-/* The session's effective protection level (S7COMMPLUS_ACCESS_*, lower is more
+/** The session's effective protection level (S7COMMPLUS_ACCESS_*, lower is more
  * privileged), read after connecting and after a legitimation; -1 when the PLC reports
  * none or the client is not connected. */
 long s7commplus_client_protection_level(const s7commplus_client *client);
 
-/* Password legitimation of a TLS session. The firmware in the device string picks the
+/** Password legitimation of a TLS session. The firmware in the device string picks the
  * legacy (SHA-1 XOR) or the new (AES-256-CBC with the OMS secret) exchange; `username`
  * (NULL or "" for the access-level password) needs the new one. Nothing is sent when the
  * session already has full access or `password` is empty. The protection level read
@@ -95,16 +97,16 @@ s7commplus_status s7commplus_client_authenticate(s7commplus_client *client, cons
 const char *s7commplus_client_last_error(const s7commplus_client *client);
 uint64_t s7commplus_client_last_return_value(const s7commplus_client *client);
 
-/* Most items per request and most bytes per request frame of the multi-item operations,
+/** Most items per request and most bytes per request frame of the multi-item operations,
  * which split larger batches; defaults 50 and 900, as the Python reference. 0: no limit. */
 void s7commplus_client_set_batch_limits(s7commplus_client *client, size_t max_items, size_t max_request_bytes);
 
-/* Raw bytes of a data block, by byte offset. */
+/** Raw bytes of a data block, by byte offset. */
 s7commplus_status s7commplus_db_read(s7commplus_client *client, uint16_t db, uint32_t start, uint8_t *out, size_t size);
 s7commplus_status s7commplus_db_write(s7commplus_client *client, uint16_t db, uint32_t start, const uint8_t *data,
                                       size_t size);
 
-/* One region of a multi-item read or write. For a read, `data` receives `size` bytes and
+/** One region of a multi-item read or write. For a read, `data` receives `size` bytes and
  * `length` the number the PLC returned; for a write, `data` holds `size` bytes. `error` is
  * the PLC's error for the item, 0 when it succeeded. */
 typedef struct s7commplus_db_item {
@@ -116,12 +118,12 @@ typedef struct s7commplus_db_item {
     uint64_t error;
 } s7commplus_db_item;
 
-/* S7COMMPLUS_ERR_PLC when any item failed; the others are read or written. A batch over the
+/** S7COMMPLUS_ERR_PLC when any item failed; the others are read or written. A batch over the
  * limits is split over several requests, so it is not atomic. */
 s7commplus_status s7commplus_db_read_multi(s7commplus_client *client, s7commplus_db_item *items, size_t count);
 s7commplus_status s7commplus_db_write_multi(s7commplus_client *client, s7commplus_db_item *items, size_t count);
 
-/* Controller memory areas by their native RID. */
+/** Controller memory areas by their native RID. */
 #define S7COMMPLUS_AREA_I 80u
 #define S7COMMPLUS_AREA_Q 81u
 #define S7COMMPLUS_AREA_M 82u
@@ -132,7 +134,7 @@ s7commplus_status s7commplus_area_read(s7commplus_client *client, uint32_t area,
 s7commplus_status s7commplus_area_write(s7commplus_client *client, uint32_t area, uint32_t start, const uint8_t *data,
                                         size_t size);
 
-/* A symbolic address: an access area (a DB's is 0x8A0E0000 + number), the LIDs from the
+/** A symbolic address: an access area (a DB's is 0x8A0E0000 + number), the LIDs from the
  * type information, and the symbol CRC (0: unchecked). */
 typedef struct s7commplus_symbol_address {
     uint32_t access_area;
@@ -141,44 +143,44 @@ typedef struct s7commplus_symbol_address {
     uint32_t symbol_crc;
 } s7commplus_symbol_address;
 
-/* The value of a symbolic address, as raw big-endian bytes: allocated, free with
+/** The value of a symbolic address, as raw big-endian bytes: allocated, free with
  * s7commplus_free. */
 s7commplus_status s7commplus_read_symbolic(s7commplus_client *client, const s7commplus_symbol_address *address,
                                            uint8_t **value, size_t *size);
-/* Write an encoded PValue (see s7commplus_pvalue_encode_number) to a symbolic address. */
+/** Write an encoded PValue (see s7commplus_pvalue_encode_number) to a symbolic address. */
 s7commplus_status s7commplus_write_symbolic(s7commplus_client *client, const s7commplus_symbol_address *address,
                                             const uint8_t *pvalue, size_t pvalue_size);
 
-/* EXPLORE an object (0: the PLC program) and return the raw reply payload, allocated: free
+/** EXPLORE an object (0: the PLC program) and return the raw reply payload, allocated: free
  * with s7commplus_free. `attributes` may be NULL for every attribute. */
 s7commplus_status s7commplus_explore(s7commplus_client *client, uint32_t explore_id, const uint32_t *attributes,
                                      size_t attribute_count, uint8_t **reply, size_t *reply_size);
 
 void s7commplus_free(void *memory);
 
-/* An object of the PLC program: a block, a UDT or an object that holds them. */
+/** An object of the PLC program: a block, a UDT or an object that holds them. */
 typedef struct s7commplus_program_object {
-    uint32_t rid;      /* RelationId, e.g. 0x8A0E0001 for DB 1 */
-    uint32_t class_id; /* 2574 for a data block */
-    char *name;        /* UTF-8, "" when the PLC sent none */
+    uint32_t rid;      /**< RelationId, e.g. 0x8A0E0001 for DB 1 */
+    uint32_t class_id; /**< 2574 for a data block */
+    char *name;        /**< UTF-8, "" when the PLC sent none */
     int has_block_number;
     uint32_t block_number;
 } s7commplus_program_object;
 
-/* Every object of the PLC program (an EXPLORE of the program asking for names and block
+/** Every object of the PLC program (an EXPLORE of the program asking for names and block
  * numbers), children before their parent. Free with s7commplus_program_objects_free. */
 s7commplus_status s7commplus_program_objects(s7commplus_client *client, s7commplus_program_object **objects,
                                              size_t *count);
-/* The data blocks among the program objects. */
+/** The data blocks among the program objects. */
 s7commplus_status s7commplus_list_datablocks(s7commplus_client *client, s7commplus_program_object **blocks,
                                              size_t *count);
 void s7commplus_program_objects_free(s7commplus_program_object *objects, size_t count);
 int s7commplus_program_object_is_datablock(const s7commplus_program_object *object);
-/* The block number: the one the PLC sent, else for a data block the low 16 bits of its
+/** The block number: the one the PLC sent, else for a data block the low 16 bits of its
  * RID; 0 for an object that is not a block. */
 uint32_t s7commplus_program_object_number(const s7commplus_program_object *object);
 
-/* Every readable tag of the data blocks and process areas, from the PLC's type
+/** Every readable tag of the data blocks and process areas, from the PLC's type
  * information, as the reference's browse(): names, access sequences for symbolic reads,
  * datatypes and offsets. Free with s7commplus_variables_free. */
 s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variable **variables, size_t *count);
@@ -191,39 +193,39 @@ s7commplus_status s7commplus_browse(s7commplus_client *client, s7commplus_variab
  * reply are queued. */
 
 typedef struct s7commplus_subscription_item {
-    uint32_t access_area;   /* e.g. 0x8A0E0001 for DB 1, 0x52 for the M area */
-    const uint32_t *lids;   /* the LID path, at least one */
+    uint32_t access_area;   /**< e.g. 0x8A0E0001 for DB 1, 0x52 for the M area */
+    const uint32_t *lids;   /**< the LID path, at least one */
     size_t lid_count;
     int has_access_sub_area;
-    uint32_t access_sub_area; /* default: 2550 (DB value actual) for a DB, else 3736 */
-    uint32_t symbol_crc;      /* 0, as the reference sends for named reads */
-    uint32_t reference_id;    /* 0: the item's 1-based position */
+    uint32_t access_sub_area; /**< default: 2550 (DB value actual) for a DB, else 3736 */
+    uint32_t symbol_crc;      /**< 0, as the reference sends for named reads */
+    uint32_t reference_id;    /**< 0: the item's 1-based position */
 } s7commplus_subscription_item;
 
-/* Parse a browse access sequence ("8A0E0007.A.2": hex area, then hex LIDs) into `area` and
+/** Parse a browse access sequence ("8A0E0007.A.2": hex area, then hex LIDs) into `area` and
  * at most `capacity` LIDs. */
 s7commplus_status s7commplus_parse_access_sequence(const char *text, uint32_t *area, uint32_t *lids, size_t capacity,
                                                    size_t *lid_count);
 
 typedef struct s7commplus_subscription_options {
-    uint32_t cycle_ms;  /* sampling cycle, default 100 */
-    int credit_limit;   /* notifications the PLC may send before more credit, -1 unlimited, default 10 */
-    unsigned credit_step; /* credits granted before a finite limit runs out, default 5 */
-    size_t queue_size;  /* notifications kept per subscription, default 100 */
+    uint32_t cycle_ms;  /**< sampling cycle, default 100 */
+    int credit_limit;   /**< notifications the PLC may send before more credit, -1 unlimited, default 10 */
+    unsigned credit_step; /**< credits granted before a finite limit runs out, default 5 */
+    size_t queue_size;  /**< notifications kept per subscription, default 100 */
 } s7commplus_subscription_options;
 
 void s7commplus_subscription_options_init(s7commplus_subscription_options *options);
 
-/* Create a data subscription in the session's subscription container; NULL options take
+/** Create a data subscription in the session's subscription container; NULL options take
  * the defaults. */
 s7commplus_status s7commplus_client_create_subscription(s7commplus_client *client,
                                                         const s7commplus_subscription_item *items, size_t count,
                                                         const s7commplus_subscription_options *options,
                                                         uint32_t *subscription_id);
-/* Delete one data subscription; the session's others keep running. */
+/** Delete one data subscription; the session's others keep running. */
 s7commplus_status s7commplus_client_delete_subscription(s7commplus_client *client, uint32_t subscription_id);
 
-/* The next notification of `subscription_id` (0: of any data subscription), waiting at most
+/** The next notification of `subscription_id` (0: of any data subscription), waiting at most
  * `timeout_ms` (negative: the connect timeout). S7COMMPLUS_ERR_TIMEOUT when none came; the
  * session stays usable unless a frame was cut off part-way. Free the result with
  * s7commplus_notification_free. Notifications whose change counter is not the
@@ -233,8 +235,8 @@ s7commplus_status s7commplus_client_receive_notification(s7commplus_client *clie
 
 typedef struct s7commplus_subscription_diagnostics {
     size_t queued_notifications;
-    size_t dropped_notifications;  /* queue overflows and stale change counters */
-    uint64_t missed_sequence_updates; /* gaps in the sequence numbers */
+    size_t dropped_notifications;  /**< queue overflows and stale change counters */
+    uint64_t missed_sequence_updates; /**< gaps in the sequence numbers */
 } s7commplus_subscription_diagnostics;
 
 s7commplus_status s7commplus_client_subscription_diagnostics(s7commplus_client *client, uint32_t subscription_id,
@@ -242,7 +244,7 @@ s7commplus_status s7commplus_client_subscription_diagnostics(s7commplus_client *
 
 /* --- Alarms --- */
 
-/* Subscribe to alarm events. `language_ids` (Windows LCIDs; NULL for every language) asks
+/** Subscribe to alarm events. `language_ids` (Windows LCIDs; NULL for every language) asks
  * for texts and `domains` (NULL for all) filters alarm domains. An S7-1200 refuses both: the
  * request then leaves them out, and they must be NULL. credit_limit: -1 unlimited, or 0..255. */
 s7commplus_status s7commplus_client_create_alarm_subscription(s7commplus_client *client, const uint32_t *language_ids,
@@ -250,12 +252,12 @@ s7commplus_status s7commplus_client_create_alarm_subscription(s7commplus_client 
                                                               size_t domain_count, int credit_limit,
                                                               uint32_t *subscription_id);
 s7commplus_status s7commplus_client_delete_alarm_subscription(s7commplus_client *client, uint32_t subscription_id);
-/* The next alarm notification, with texts filtered to `language_ids` (NULL for all). Free
+/** The next alarm notification, with texts filtered to `language_ids` (NULL for all). Free
  * with s7commplus_alarm_notification_free. */
 s7commplus_status s7commplus_client_receive_alarm_notification(s7commplus_client *client, const uint32_t *language_ids,
                                                                size_t language_count, int timeout_ms,
                                                                s7commplus_alarm_notification **notification);
-/* The PLC's active alarms (an EXPLORE of the alarm subsystem); no subscription needed. Free
+/** The PLC's active alarms (an EXPLORE of the alarm subsystem); no subscription needed. Free
  * with s7commplus_alarms_free. */
 s7commplus_status s7commplus_client_read_alarms(s7commplus_client *client, const uint32_t *language_ids,
                                                 size_t language_count, s7commplus_alarms **alarms);

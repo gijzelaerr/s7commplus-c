@@ -2,8 +2,8 @@
  *
  *   s7commplus-cli [OPTIONS] HOST PORT COMMAND [ARGS...]
  *
- * Options: --tls, --ca FILE, --cert FILE, --key FILE, --pin SHA256HEX, --timeout MS,
- *          --tsap NAME, --max-items N, --max-bytes N, --user NAME,
+ * Options: --version (print the version and exit), --tls, --ca FILE, --cert FILE,
+ *          --key FILE, --pin SHA256HEX, --timeout MS, --tsap NAME, --max-items N, --max-bytes N, --user NAME,
  *          --session-key-fingerprint FF:HHHHHHHHHHHHHHHH (the public key of a V1 SessionKey PLC
  *          that names only its key family), --test-key2 HEX (emulator tests only)
  * The password to legitimate with after connecting (TLS or a V1 SessionKey session) comes
@@ -188,7 +188,7 @@ static int failure(s7commplus_client *client, s7commplus_status status) {
 static int run(s7commplus_client *client, int argc, char **argv) {
     const char *command = argv[0];
     int ok = 1;
-    s7commplus_status status;
+    s7commplus_status status = S7COMMPLUS_OK;
     if (strcmp(command, "info") == 0 && argc == 1) {
         const char *key = s7commplus_client_session_key_fingerprint(client);
         printf("protocol V%d\nsession 0x%08x\ntls %s\ndevice %s\nprotection %ld\nsession-key %s\n",
@@ -521,6 +521,10 @@ int main(int argc, char **argv) {
     size_t max_items = 50, max_bytes = 900;
     uint8_t test_key2[24];
     int index = 1, ok = 1;
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+        printf("s7commplus-cli %s\n", s7commplus_version());
+        return 0;
+    }
     for (; index < argc && strncmp(argv[index], "--", 2) == 0; index++) {
         const char *option = argv[index];
         if (strcmp(option, "--tls") == 0) {

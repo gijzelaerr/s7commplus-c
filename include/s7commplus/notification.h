@@ -1,4 +1,6 @@
-/* Subscription and alarm notifications (opcode 0x33).
+/**
+ * @file
+ * Subscription and alarm notifications (opcode 0x33).
  *
  * s7commplus_decode_notification follows lean-s7commplus (LeanS7CommPlus/Notification.lean):
  * the opcode, the subscription object id, three reserved words, the credit tick, the
@@ -31,10 +33,10 @@ extern "C" {
 #define S7COMMPLUS_ITEM_REFUSED 0x13u
 
 typedef struct s7commplus_notification_item {
-    uint8_t status;     /* one of S7COMMPLUS_ITEM_* */
-    uint32_t reference; /* the item's reference id */
-    uint8_t datatype;   /* of a value */
-    /* The bytes s7commplus decode_pvalue_to_bytes returns for the value: fixed-width values
+    uint8_t status;     /**< one of S7COMMPLUS_ITEM_* */
+    uint32_t reference; /**< the item's reference id */
+    uint8_t datatype;   /**< of a value */
+    /** The bytes s7commplus decode_pvalue_to_bytes returns for the value: fixed-width values
      * big-endian in their width, VLQ integers widened to 4 or 8 bytes, the data of a BLOB or
      * WSTRING, the elements of an array joined. */
     const uint8_t *value;
@@ -47,18 +49,18 @@ typedef struct s7commplus_notification {
     uint8_t credit_tick;
     uint32_t sequence_number;
     int has_timestamp;
-    uint64_t timestamp_us; /* microseconds, when has_timestamp */
+    uint64_t timestamp_us; /**< microseconds, when has_timestamp */
     uint8_t change_counter;
-    size_t item_count; /* in the order of the notification */
+    size_t item_count; /**< in the order of the notification */
     s7commplus_notification_item *items;
 } s7commplus_notification;
 
-/* Decode a notification from its opcode to the end of its item list. */
+/** Decode a notification from its opcode to the end of its item list. */
 s7commplus_status s7commplus_decode_notification(const uint8_t *data, size_t size, s7commplus_notification **notification,
                                                  size_t *consumed);
 void s7commplus_notification_free(s7commplus_notification *notification);
 
-/* The subscription object id of any notification (the four bytes after the opcode). */
+/** The subscription object id of any notification (the four bytes after the opcode). */
 s7commplus_status s7commplus_notification_subscription_id(const uint8_t *data, size_t size, uint32_t *subscription_id);
 
 typedef enum s7commplus_alarm_state {
@@ -67,32 +69,32 @@ typedef enum s7commplus_alarm_state {
     S7COMMPLUS_ALARM_GOING = 2
 } s7commplus_alarm_state;
 
-/* The texts of an alarm in one language, UTF-8, with its associated values filled in
+/** The texts of an alarm in one language, UTF-8, with its associated values filled in
  * where the PLC text has an "@N%fmt@" placeholder the reference can fill. */
 typedef struct s7commplus_alarm_text {
-    uint32_t language_id; /* a Windows LCID, 1033 = English (US) */
-    char *info_text;      /* text id 1 */
-    char *alarm_text;     /* text id 2 */
-    char *additional_texts[9]; /* text ids 3 to 11 */
+    uint32_t language_id; /**< a Windows LCID, 1033 = English (US) */
+    char *info_text;      /**< text id 1 */
+    char *alarm_text;     /**< text id 2 */
+    char *additional_texts[9]; /**< text ids 3 to 11 */
 } s7commplus_alarm_text;
 
 typedef struct s7commplus_alarm_value {
-    uint32_t root_id; /* the software datatype of the value */
+    uint32_t root_id; /**< the software datatype of the value */
     const uint8_t *data;
     size_t size;
 } s7commplus_alarm_value;
 
 typedef struct s7commplus_alarm {
-    /* int() of the attributes, 0 when absent; a negative value as its 64-bit pattern. */
+    /** int() of the attributes, 0 when absent; a negative value as its 64-bit pattern. */
     uint64_t cpu_alarm_id;
     int64_t all_states_info;
     int64_t domain;
     int64_t message_type;
     int64_t sequence_counter;
-    char *name; /* UTF-8, never NULL */
+    char *name; /**< UTF-8, never NULL */
     s7commplus_alarm_state state;
     int has_timestamp;
-    uint64_t timestamp; /* of the coming or going state */
+    uint64_t timestamp; /**< of the coming or going state */
     int has_acknowledge_timestamp;
     uint64_t acknowledge_timestamp;
     const uint8_t *hmi_info;
@@ -104,7 +106,7 @@ typedef struct s7commplus_alarm {
 } s7commplus_alarm;
 
 typedef struct s7commplus_alarm_notification {
-    uint32_t subscription_id; /* the alarm subscription id when the head's is 0 */
+    uint32_t subscription_id; /**< the alarm subscription id when the head's is 0 */
     uint8_t credit_tick;
     uint32_t sequence_number;
     uint8_t change_counter;
@@ -114,13 +116,13 @@ typedef struct s7commplus_alarm_notification {
     s7commplus_alarm *alarms;
 } s7commplus_alarm_notification;
 
-/* `language_ids` (NULL for every language) filters the texts. */
+/** `language_ids` (NULL for every language) filters the texts. */
 s7commplus_status s7commplus_decode_alarm_notification(const uint8_t *data, size_t size, const uint32_t *language_ids,
                                                        size_t language_count,
                                                        s7commplus_alarm_notification **notification, size_t *consumed);
 void s7commplus_alarm_notification_free(s7commplus_alarm_notification *notification);
 
-/* A list of alarms, as read_alarms returns it. */
+/** A list of alarms, as read_alarms returns it. */
 typedef struct s7commplus_alarms {
     size_t count;
     s7commplus_alarm *alarms;
