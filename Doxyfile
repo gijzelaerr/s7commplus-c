@@ -1,7 +1,7 @@
-# doxygen (1.9 or later) from the repository root; writes build/docs/html.
+# doxygen (1.9 or later) from the repository root; writes build-docs/html.
 PROJECT_NAME           = s7commplus-c
 PROJECT_BRIEF          = "An unofficial S7CommPlus client for S7-1200 and S7-1500 PLCs, in C and C++"
-OUTPUT_DIRECTORY       = build/docs
+OUTPUT_DIRECTORY       = build-docs
 INPUT                  = README.md docs include/s7commplus
 FILE_PATTERNS          = *.h *.hpp *.md
 USE_MDFILE_AS_MAINPAGE = README.md

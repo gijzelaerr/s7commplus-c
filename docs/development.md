@@ -57,7 +57,7 @@ fixed once for all of them:
 doxygen
 ```
 
-writes HTML to `build/docs/html` from the comments in `include/s7commplus/` and the pages
+writes HTML to `build-docs/html` from the comments in `include/s7commplus/` and the pages
 in `docs/`. CI builds it on every pull request.
 
 ## Releasing
