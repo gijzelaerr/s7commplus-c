@@ -900,7 +900,7 @@ done:
 }
 
 /* After the SessionKey setup: the activation (S7-1500), the V1 legitimation and the
- * IntegrityId steps each family expects (s7commplus _session_core, lean-s7commplus
+ * IntegrityId steps each family expects (s7commplus _session_core, s7commplus-lean
  * KeyedSession.lean). */
 static s7commplus_status after_session_key(s7commplus_client *client, const char *password) {
     s7cp_buf payload, reply;

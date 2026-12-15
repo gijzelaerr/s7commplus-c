@@ -2,7 +2,7 @@
  * @file
  * Variable-length quantities (VLQ) of S7CommPlus.
  *
- * Decoders follow lean-s7commplus (LeanS7CommPlus/Vlq.lean, VlqSigned.lean): seven-bit
+ * Decoders follow s7commplus-lean (LeanS7CommPlus/Vlq.lean, VlqSigned.lean): seven-bit
  * groups, most significant first, the high bit marking a continuation. 32-bit values take
  * at most five groups. 64-bit values take at most eight groups and then, when all eight
  * continue, a ninth byte carrying eight bits. Signed values are the two's-complement

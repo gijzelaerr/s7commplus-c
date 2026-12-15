@@ -2,7 +2,7 @@
  * SecurityKey in the session setup, V3 frames sealed with HMAC-SHA256 under the session
  * key, the HMAC chain of a split reply, the session activation, the V1 password
  * legitimation and where replies carry their IntegrityId. Follows s7commplus
- * (_handshake.py, _session_core.py, _fragment_hmac.py) and lean-s7commplus
+ * (_handshake.py, _session_core.py, _fragment_hmac.py) and s7commplus-lean
  * (SessionKey.lean, Integrity.lean, KeyedSession.lean), which cite the captures and
  * hardware runs behind each rule. */
 #ifndef S7COMMPLUS_KEYED_H

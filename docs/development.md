@@ -30,11 +30,11 @@ python integration/session_key_vectors.py --check   # regenerate the known answe
 
 ### Conformance corpus
 
-`CORPUS_PIN` names the lean-s7commplus commit whose `conformance/v1` corpus this library
+`CORPUS_PIN` names the s7commplus-lean commit whose `conformance/v1` corpus this library
 must pass, and `CORPUS_KINDS` the decoder kinds it implements.
 
 ```console
-git clone https://github.com/gijzelaerr/lean-s7commplus .corpus
+git clone https://github.com/gijzelaerr/s7commplus-lean .corpus
 git -C .corpus checkout "$(cat CORPUS_PIN)"
 python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" build/s7commplus-decode-oracle
 python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" build/s7commplus-decode-oracle-cpp
@@ -45,7 +45,7 @@ python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KIN
 The same protocol is implemented in Python, Lean, C, Go, Rust and Java. A protocol bug is
 fixed once for all of them:
 
-1. Add a case that shows the bug to the lean-s7commplus conformance corpus (or a known
+1. Add a case that shows the bug to the s7commplus-lean conformance corpus (or a known
    answer to the Python reference) and fix the Lean model and the Python client.
 2. The `corpus-bump` workflow in each port notices the new corpus every day and opens a
    pull request that moves `CORPUS_PIN`. That pull request fails until the port is fixed.

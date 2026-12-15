@@ -106,7 +106,7 @@ static void test_requests(void) {
 }
 
 /* An alarm notification with the alarm object of s7commplus tests/test_s7_alarm.py (as
- * lean-s7commplus integration/fuzz.py has it), once with its texts and once without. */
+ * s7commplus-lean integration/fuzz.py has it), once with its texts and once without. */
 static const char ALARMS[] =
     "3311223344000000000000050c010011223344000081a18a7e000194790000a3946e000d8a7e0001002a0000a3946f000203a3947000"
     "030100a39f6f000801a3bd6d000411a381690015064d6f746f7231a3bd0500140003686d69a39471001700000a719b13001000000000075b"

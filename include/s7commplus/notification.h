@@ -2,7 +2,7 @@
  * @file
  * Subscription and alarm notifications (opcode 0x33).
  *
- * s7commplus_decode_notification follows lean-s7commplus (LeanS7CommPlus/Notification.lean):
+ * s7commplus_decode_notification follows s7commplus-lean (LeanS7CommPlus/Notification.lean):
  * the opcode, the subscription object id, three reserved words, the credit tick, the
  * sequence number (VLQ), a change counter or an eight-byte timestamp whose first byte is 0
  * followed by the change counter, then items up to the status 0x00: 0x92 (a UInt32
