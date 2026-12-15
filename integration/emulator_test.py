@@ -743,6 +743,76 @@ def case_explore_xml() -> None:
         server.stop()
 
 
+def property_lines(p: Any) -> list[str]:
+    """The lines `block-properties` prints for a Python BlockProperties."""
+    out: list[str] = []
+    for field in ("name", "number"):
+        if getattr(p, field) is not None:
+            out.append(f"{field}\t{getattr(p, field)}")
+    if p.language is not None:
+        out.append(f"language\t{p.language}\t{p.language_name if not p.language_name.startswith('language ') else '-'}")
+    for field in ("load_memory", "work_memory"):
+        if getattr(p, field) is not None:
+            out.append(f"{field}\t{getattr(p, field)}")
+    for field in ("block_modified", "interface_modified", "data_modified", "last_loaded"):
+        if getattr(p, field + "_ns") is not None:
+            out.append(f"{field}\t{getattr(p, field + '_ns')}")
+    out += [f"title\t{language}\t{text}" for language, text in p.title.items()]
+    out += [f"comment\t{language}\t{text}" for language, text in p.comment.items()]
+    for field in ("author", "family", "user_defined_id", "version", "block_type"):
+        if getattr(p, field) is not None:
+            out.append(f"{field}\t{getattr(p, field)}")
+    if p.db_kind is not None:
+        out.append(f"db_kind\t{p.db_kind}")
+    for field in ("db_type_name", "db_type_number", "datablock_type"):
+        if getattr(p, field) is not None:
+            out.append(f"{field}\t{getattr(p, field)}")
+    if p.type_info_rid is not None:
+        out.append(f"type_info_rid\t0x{p.type_info_rid:08x}")
+    return out
+
+
+def case_block_properties() -> None:
+    """block-properties prints what the Python client's block_properties returns, for data
+    blocks by name and number and for FBs, FCs and OBs found among the program objects."""
+    import s7commplus
+
+    dictionaries = str(Path(s7commplus.__file__).parent / "zlib_dicts")
+    server = make_server()
+    db = server.register_raw_db(7, bytearray(64))
+    db.name = "Recipe"
+    db.load_memory = 5814
+    db.code_modified_ns = 1796399362453385700
+    db.last_loaded_ns = 0x18EE1A24AE389BC4
+    db.titles = {1033: "Recipe data", 1031: "Rezeptdaten"}
+    db.comments = {1033: "\u00c4 comment"}
+    db.ident_es = (
+        '<IdentES version="1.0"><HeaderData Author="Tester" Family="Recipes" Name="RCP_01" Version="0.3" />'
+        '<DatablockType type="IDBofFB" oftype="FB" ofname="Counter" ofnumber="60" /></IdentES>'
+    )
+    server.register_program_object(0x8A12003C, Ids.FB_CLASS_RID, "Counter", number=60)
+    server.register_program_object(0x8A2002BC, Ids.FB_CLASS_RID, "Alarm", number=700)
+    server.register_program_object(0x8A130001, Ids.FC_CLASS_RID, "Scale", number=1)
+    server.register_program_object(0x8A320001, Ids.PROGRAM_CYCLE_OB_CLASS_RID, "Main", number=1)
+    server.start(host="127.0.0.1", port=0)
+    try:
+        cases = [("DB", "Recipe"), ("DB", 7), ("DB", 1), ("DB", "DB5"), ("FB", "Counter"), ("FB", 700), ("FC", 1), ("OB", "Main")]
+        with Client() as client:
+            client.connect("127.0.0.1", port=server.port)
+            expected = [property_lines(client.block_properties(block, block_type=kind)) for kind, block in cases]
+        for (kind, block), want in zip(cases, expected):
+            command = [CLI, "--zlib-dicts", dictionaries, "127.0.0.1", str(server.port), "block-properties", kind, str(block)]
+            result = subprocess.run(command, capture_output=True, timeout=TIMEOUT)
+            assert result.returncode == 0, result.stderr
+            got = result.stdout.decode("utf-8").replace("\r\n", "\n").splitlines()
+            assert got == want, (kind, block, got, want)
+        assert "Tester" in "".join(expected[0]) and "instance" in "".join(expected[0])
+        run(server.port, "block-properties", "FB", "Nothing", expect=1)
+        run(server.port, "block-properties", "DB", "0", expect=1)
+    finally:
+        server.stop()
+
+
 # The SessionKey emulator's challenge and the key2 the CLI uses instead of a random one.
 CHALLENGE = bytes(range(20))
 KEY2 = bytes(range(100, 124))
@@ -886,6 +956,7 @@ def main() -> int:
         ("reconnect", case_reconnect),
         ("program change", case_program_changed),
         ("explore_xml", case_explore_xml),
+        ("block properties", case_block_properties),
     ]
     if tls_available():
         cases.append(("V2 over TLS", case_v2_tls))

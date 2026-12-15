@@ -6,6 +6,7 @@
 #define S7COMMPLUS_H
 
 #include "s7commplus/blob.h"
+#include "s7commplus/block.h"
 #include "s7commplus/client.h"
 #include "s7commplus/legitimation.h"
 #include "s7commplus/notification.h"

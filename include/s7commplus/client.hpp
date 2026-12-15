@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "s7commplus/block.hpp"
 #include "s7commplus/client.h"
 #include "s7commplus/notification.hpp"
 #include "s7commplus/pvalue.hpp"
@@ -311,6 +312,19 @@ public:
         std::string out(xml);
         s7commplus_free(xml);
         return out;
+    }
+
+    /// A block's properties by number (experimental): see s7commplus_block_properties_by_number.
+    BlockProperties block_properties(std::uint32_t number, s7commplus_block_type type = S7COMMPLUS_BLOCK_DB) {
+        s7commplus_block_properties c;
+        check(s7commplus_block_properties_by_number(get(), type, number, &c));
+        return BlockProperties::take(c);
+    }
+    /// A block's properties by name (experimental).
+    BlockProperties block_properties(const std::string& name, s7commplus_block_type type = S7COMMPLUS_BLOCK_DB) {
+        s7commplus_block_properties c;
+        check(s7commplus_block_properties_by_name(get(), type, name.c_str(), &c));
+        return BlockProperties::take(c);
     }
 
     std::vector<ProgramObject> program_objects() { return objects(false); }
