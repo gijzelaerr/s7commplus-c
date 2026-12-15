@@ -39,7 +39,7 @@ from typing import Any
 from pathlib import Path
 
 from s7commplus import Client, Server
-from s7commplus.protocol import AccessLevel, DataType, FunctionCode, ProtocolVersion
+from s7commplus.protocol import AccessLevel, DataType, FunctionCode, Ids, ProtocolVersion
 from s7commplus.v1_session_key.key_derivation import derive_session_key
 from s7commplus.vlq import encode_uint32_vlq, encode_uint64_vlq
 
@@ -716,6 +716,33 @@ def case_program_changed() -> None:
             server.stop()
 
 
+def case_explore_xml() -> None:
+    """explore-xml decompresses the same document as the Python client's explore_xml, with
+    the preset dictionaries the installed s7commplus package carries."""
+    import s7commplus
+
+    dictionaries = str(Path(s7commplus.__file__).parent / "zlib_dicts")
+    server = make_server()
+    comments = '<LineComm><Comment Path="1"><DictEntry Language="de-DE">Temperatur \u00b0C</DictEntry></Comment></LineComm>'
+    server.add_explore_document(0x8A0E0005, Ids.DATA_INTERFACE_LINE_COMMENTS, 0x3C55436A, comments)
+    server.add_explore_document(0x8A0E0001, Ids.BLOCK_IDENT_ES, 0x5814B03B, '<IdentES><DatablockType type="SharedDB"/></IdentES>')
+    server.start(host="127.0.0.1", port=0)
+    try:
+        for explore_id in (0, 0x8A0E0001, 0x8A0E0002):
+            with Client() as client:
+                client.connect("127.0.0.1", port=server.port)
+                expected = client.explore_xml(explore_id)
+            if explore_id == 0:
+                assert expected is not None
+            command = [CLI, "--zlib-dicts", dictionaries, "127.0.0.1", str(server.port), "explore-xml", str(explore_id)]
+            result = subprocess.run(command, capture_output=True, timeout=TIMEOUT)
+            assert result.returncode == 0, result.stderr
+            got = result.stdout.decode("utf-8").rstrip("\r\n")
+            assert got == ("none" if expected is None else expected), (explore_id, got, expected)
+    finally:
+        server.stop()
+
+
 # The SessionKey emulator's challenge and the key2 the CLI uses instead of a random one.
 CHALLENGE = bytes(range(20))
 KEY2 = bytes(range(100, 124))
@@ -858,6 +885,7 @@ def main() -> int:
         ("V1 SessionKey", case_session_key),
         ("reconnect", case_reconnect),
         ("program change", case_program_changed),
+        ("explore_xml", case_explore_xml),
     ]
     if tls_available():
         cases.append(("V2 over TLS", case_v2_tls))

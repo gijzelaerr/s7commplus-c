@@ -31,7 +31,8 @@ this library with it.
 | CPU state, RUN/STOP, PLC clock, identification (I&M0-3, module name) | supported |
 | Device info (order number, firmware, module name, family) and session info (OMS versions, roles) | supported |
 | Reconnect, resubscribe, automatic reconnect of reads | supported |
-| Block properties, `explore_xml`, TIA comments | not yet |
+| XML metadata: zlib streams with Siemens preset dictionaries, `explore_xml` | supported (the LGPL dictionaries are loaded at runtime, not shipped) |
+| Block properties, TIA comments | not yet |
 | Subscription callbacks | not yet (poll with `receive_notification`) |
 | Block upload and download | not implemented (not in the Python client either) |
 
@@ -43,6 +44,9 @@ this library with it.
   password-protected PLCs of both exchanges, SessionKey sessions of both key families,
   browsing (also with type information captured from an S7-1500), subscriptions, and
   reconnects against an emulator that resets the connection after every read.
+- Blob decompression is compared with the Python client's on generated streams for all 19
+  preset dictionaries (whole, cut short, corrupted, embedded) and on EXPLORE replies captured
+  from a CPU 1512SP (`integration/blob_test.py`).
 - Alarms are tested against captured and reference-built frames, because the emulator
   refuses alarm subscriptions.
 - **Not yet tested against a real PLC.** Use an isolated, non-safety-critical controller.

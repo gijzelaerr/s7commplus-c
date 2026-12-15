@@ -97,6 +97,31 @@ Names follow the Python client: `DB5.motor.speed`, `DB41.aBool2d[0,2]`.
 `s7commplus_program_objects()` and `s7commplus_list_datablocks()` list the program's blocks,
 and `s7commplus_explore()` sends a raw EXPLORE request.
 
+### XML metadata
+
+S7-1200/1500 PLCs send tag definitions, interface descriptions and comments as XML
+compressed with zlib against one of 19 Siemens preset dictionaries. Those dictionaries are
+LGPL-3.0 data from S7CommPlusDriver, so this MIT library does not include them: load them
+once at startup, for example from the `s7commplus/zlib_dicts` directory of the Python
+s7commplus package (`pip install s7commplus`).
+
+```c
+#include <s7commplus/blob.h>
+
+size_t loaded;
+s7commplus_load_zlib_dictionaries("/path/to/s7commplus/zlib_dicts", &loaded);
+
+char *xml;
+if (s7commplus_explore_xml(client, 0, NULL, 0, &xml) == S7COMMPLUS_OK && xml != NULL) {
+    puts(xml);
+    s7commplus_free(xml);
+}
+```
+
+`s7commplus_decompress_blob()`, `s7commplus_find_and_decompress()`,
+`s7commplus_next_preset_header()` and `s7commplus_find_preset_stream()` work on EXPLORE replies
+you already have, as the Python client's `blob_decompressor` functions do.
+
 ## Tags by name
 
 The names are the ones `browse` lists. The client browses on first use and keeps the result

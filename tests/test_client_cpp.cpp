@@ -131,6 +131,28 @@ int main() {
         CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
     }
 
+    // Blobs: a standard zlib stream needs no dictionary; a preset one needs its dictionary.
+    std::vector<std::uint8_t> stream = {0x78, 0x01, 0x01, 0x03, 0x00, 0xfc, 0xff, 'a', 'b', 'c', 0x02, 0x4d, 0x01, 0x27};
+    CHECK(s7commplus::blob::decompress_blob(stream) == "abc");
+    std::vector<std::uint8_t> reply = {0x00, 0x78, 0x7d, 0x3c, 0x55, 0x43, 0x6a, 0x03, 0x00};
+    CHECK(s7commplus::blob::presets().size() == 19);
+    auto headers = s7commplus::blob::preset_headers(reply);
+    CHECK(headers.size() == 1 && headers[0].first == 1 && headers[0].second.kind == "LineComm");
+    CHECK(s7commplus::blob::find_preset_stream(reply, {"NWT", "LineComm"}) == std::optional<std::size_t>(1));
+    CHECK(!s7commplus::blob::find_and_decompress(reply));
+    try {
+        s7commplus::blob::decompress_blob(reply, 1);
+        CHECK(false);
+    } catch (const s7commplus::DecodeError& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_UNSUPPORTED);
+    }
+    try {
+        client.explore_xml();
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+
     std::puts("client C++ tests passed");
     return 0;
 }

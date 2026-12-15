@@ -17,6 +17,8 @@ The first release.
 - Device info from the device string (module names from the Python client's table) and session
   info: OMS versions, ServerSession role and roles
 - Reconnect, resubscribe and automatic reconnect of reads
+- zlib decompression of the PLC's XML metadata with the Siemens preset dictionaries
+  (loaded at runtime from a directory, not shipped) and `s7commplus_explore_xml`
 - Header-only C++17 wrapper
 - `s7commplus-cli` command-line client
 - CMake package (`find_package(s7commplus)`), pkg-config file and Doxygen API reference

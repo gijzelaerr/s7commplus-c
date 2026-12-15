@@ -5,7 +5,8 @@
  * Options: --version (print the version and exit), --tls, --auto-reconnect, --ca FILE, --cert FILE,
  *          --key FILE, --pin SHA256HEX, --timeout MS, --tsap NAME, --max-items N, --max-bytes N, --user NAME,
  *          --session-key-fingerprint FF:HHHHHHHHHHHHHHHH (the public key of a V1 SessionKey PLC
- *          that names only its key family), --test-key2 HEX (emulator tests only)
+ *          that names only its key family), --zlib-dicts DIR (the preset dictionaries for
+ *          explore-xml), --test-key2 HEX (emulator tests only)
  * The password to legitimate with after connecting (TLS or a V1 SessionKey session) comes
  * from the S7COMMPLUS_PASSWORD environment variable, so that it stays out of the process list.
  * Commands:
@@ -52,6 +53,7 @@
  *                                          prints; an integer in the type's own unit for
  *                                          the time types); prints "ok"
  *   explore ID [ATTR,ATTR,...]             hex of the reply payload
+ *   explore-xml ID [ATTR,ATTR,...]         the decompressed XML of the reply, or "none"
  *   objects                                one line per program object: RID, class id,
  *                                          block number (or -) and name, tab-separated
  *   datablocks                             the same for the data blocks
@@ -85,11 +87,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "s7commplus/blob.h"
 #include "s7commplus/client.h"
 
 static int usage(void) {
     fputs("usage: s7commplus-cli [--tls] [--auto-reconnect] [--ca FILE] [--cert FILE] [--key FILE] [--pin HEX] [--timeout MS]\n"
-          "                      [--tsap NAME] [--max-items N] [--max-bytes N] [--user NAME]\n"
+          "                      [--tsap NAME] [--max-items N] [--max-bytes N] [--user NAME] [--zlib-dicts DIR]\n"
           "                      HOST PORT COMMAND [ARGS...]\n",
           stderr);
     return 2;
@@ -806,6 +809,18 @@ static int run(s7commplus_client *client, int argc, char **argv) {
         s7commplus_free(reply);
         return 0;
     }
+    if (strcmp(command, "explore-xml") == 0 && (argc == 2 || argc == 3)) {
+        uint32_t attributes[64];
+        size_t count = argc == 3 ? parse_lids(argv[2], attributes, 64, &ok) : 0;
+        uint32_t id = (uint32_t)number(argv[1], &ok);
+        if (!ok) return usage();
+        char *xml;
+        status = s7commplus_explore_xml(client, id, attributes, count, &xml);
+        if (status != S7COMMPLUS_OK) return failure(client, status);
+        puts(xml != NULL ? xml : "none");
+        s7commplus_free(xml);
+        return 0;
+    }
     return usage();
 }
 
@@ -841,6 +856,13 @@ int main(int argc, char **argv) {
         else if (strcmp(option, "--max-bytes") == 0) max_bytes = (size_t)number(value, &ok);
         else if (strcmp(option, "--user") == 0) options.username = value;
         else if (strcmp(option, "--session-key-fingerprint") == 0) options.session_key_fingerprint = value;
+        else if (strcmp(option, "--zlib-dicts") == 0) {
+            size_t loaded = 0;
+            if (s7commplus_load_zlib_dictionaries(value, &loaded) != S7COMMPLUS_OK || loaded == 0) {
+                fprintf(stderr, "no preset dictionaries in %s\n", value);
+                return 1;
+            }
+        }
         else if (strcmp(option, "--test-key2") == 0) {
             if (strlen(value) != 48) return usage();
             for (int i = 0; i < 24; i++) {

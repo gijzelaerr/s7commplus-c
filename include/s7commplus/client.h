@@ -219,6 +219,14 @@ s7commplus_status s7commplus_write_symbolic(s7commplus_client *client, const s7c
 s7commplus_status s7commplus_explore(s7commplus_client *client, uint32_t explore_id, const uint32_t *attributes,
                                      size_t attribute_count, uint8_t **reply, size_t *reply_size);
 
+/** EXPLORE an object (0: the PLC program) and decompress the first zlib stream of the reply
+ * (see s7commplus_find_and_decompress), as the Python client's explore_xml (experimental).
+ * `xml` gets UTF-8 text (free with s7commplus_free), or NULL when the reply has no stream
+ * that decompresses. Streams with a preset dictionary need the dictionaries loaded first
+ * (s7commplus_load_zlib_dictionaries in s7commplus/blob.h). */
+s7commplus_status s7commplus_explore_xml(s7commplus_client *client, uint32_t explore_id, const uint32_t *attributes,
+                                         size_t attribute_count, char **xml);
+
 void s7commplus_free(void *memory);
 
 /** An object of the PLC program: a block, a UDT or an object that holds them. */

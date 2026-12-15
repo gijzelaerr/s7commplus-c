@@ -20,10 +20,12 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_library(s7commplus
+  src/blob.c
   src/buffer.c
   src/client.c
   src/codec.c
   src/device.c
+  src/inflate.c
   src/crypto.c
   src/keyed.c
   src/legitimation.c
@@ -72,6 +74,10 @@ target_compile_options(s7commplus-cli PRIVATE ${S7COMMPLUS_C_WARNINGS})
 add_executable(s7commplus-decode-oracle tools/decode_oracle.c)
 target_link_libraries(s7commplus-decode-oracle PRIVATE s7commplus)
 target_compile_options(s7commplus-decode-oracle PRIVATE ${S7COMMPLUS_C_WARNINGS})
+
+add_executable(s7commplus-blob-oracle tools/blob_oracle.c)
+target_link_libraries(s7commplus-blob-oracle PRIVATE s7commplus)
+target_compile_options(s7commplus-blob-oracle PRIVATE ${S7COMMPLUS_C_WARNINGS})
 
 # The C++ wrapper is header-only (include/s7commplus/*.hpp) over the C library.
 if(S7COMMPLUS_CXX)
@@ -156,6 +162,10 @@ if(PROJECT_IS_TOP_LEVEL)
   target_link_libraries(test_legitimation PRIVATE s7commplus)
   target_include_directories(test_legitimation PRIVATE src)
   add_test(NAME legitimation COMMAND test_legitimation)
+  add_executable(test_blob tests/test_blob.c)
+  target_link_libraries(test_blob PRIVATE s7commplus)
+  target_include_directories(test_blob PRIVATE src)
+  add_test(NAME blob COMMAND test_blob)
   add_executable(test_device tests/test_device.c)
   target_link_libraries(test_device PRIVATE s7commplus)
   target_include_directories(test_device PRIVATE src)
