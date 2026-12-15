@@ -1,6 +1,6 @@
-prefix=@CMAKE_INSTALL_PREFIX@
-libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
-includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+prefix=@S7COMMPLUS_PC_PREFIX@
+libdir=@S7COMMPLUS_PC_LIBDIR@
+includedir=@S7COMMPLUS_PC_INCLUDEDIR@
 
 Name: s7commplus
 Description: @PROJECT_DESCRIPTION@

@@ -125,6 +125,18 @@ write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/s7commplus-config-v
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/s7commplus-config.cmake
               ${CMAKE_CURRENT_BINARY_DIR}/s7commplus-config-version.cmake
         DESTINATION ${S7COMMPLUS_CMAKE_DIR})
+# Relative to the .pc file, so that `cmake --install --prefix DIR` gives a working file.
+if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}" OR IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+  set(S7COMMPLUS_PC_PREFIX "${CMAKE_INSTALL_PREFIX}")
+  set(S7COMMPLUS_PC_LIBDIR "${CMAKE_INSTALL_FULL_LIBDIR}")
+  set(S7COMMPLUS_PC_INCLUDEDIR "${CMAKE_INSTALL_FULL_INCLUDEDIR}")
+else()
+  file(RELATIVE_PATH S7COMMPLUS_PC_UP "/root/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/root")
+  string(REGEX REPLACE "/$" "" S7COMMPLUS_PC_UP "${S7COMMPLUS_PC_UP}")
+  set(S7COMMPLUS_PC_PREFIX "\${pcfiledir}/${S7COMMPLUS_PC_UP}")
+  set(S7COMMPLUS_PC_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+  set(S7COMMPLUS_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+endif()
 configure_file(cmake/s7commplus.pc.in ${CMAKE_CURRENT_BINARY_DIR}/s7commplus.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/s7commplus.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 install(FILES LICENSE LICENSE-HarpoS7 DESTINATION ${CMAKE_INSTALL_DOCDIR})
