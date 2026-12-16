@@ -1,5 +1,5 @@
 /* Byte-exact checks of the request encoders against the Python reference's bytes
- * (gijzelaerr/s7commplus at 417562b: _session_core._encode_create_object,
+ * (gijzelaerr/s7commplus-python at 417562b: _session_core._encode_create_object,
  * client._build_read_payload, _build_write_payload, _build_explore_request,
  * _handshake._build_session_setup_frame, vlq.encode_*), and of the reply parsers against
  * malformed and truncated input. */
