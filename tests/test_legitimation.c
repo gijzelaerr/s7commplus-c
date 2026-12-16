@@ -1,5 +1,5 @@
 /* Known answers of the hashes and the cipher, and the legitimation helpers checked
- * against the Python reference (gijzelaerr/s7commplus at 417562b: legitimation.py
+ * against the Python reference (gijzelaerr/s7commplus-python at 417562b: legitimation.py
  * build_legacy_response, _build_legitimation_payload, build_new_response, and
  * _handshake.py _build_get_var_substreamed_payload, _build_set_variable_payload; hashlib,
  * hmac and cryptography for the primitives). */

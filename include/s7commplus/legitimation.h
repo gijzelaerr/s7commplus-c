@@ -6,7 +6,7 @@
  * with SHA-1(password) XOR challenge; the new one sends a struct with the user name and
  * the password, AES-256-CBC encrypted under SHA-256 of the TLS OMS exporter secret with
  * the first 16 challenge bytes as IV. These follow the Python reference
- * (gijzelaerr/s7commplus legitimation.py and _handshake.py) and s7commplus-lean
+ * (gijzelaerr/s7commplus-python legitimation.py and _handshake.py) and s7commplus-lean
  * (Legitimation.lean, TlsLegitimation.lean), whose answers the conformance corpus holds.
  */
 #ifndef S7COMMPLUS_LEGITIMATION_H

@@ -1,6 +1,6 @@
 /* Internal: S7CommPlus frames, requests and replies, without I/O.
  *
- * The layouts follow the Python reference (gijzelaerr/s7commplus: _session_core.py,
+ * The layouts follow the Python reference (gijzelaerr/s7commplus-python: _session_core.py,
  * _handshake.py, client.py, codec.py), which cites thomas-v2/S7CommPlusDriver and the
  * Wireshark dissector for them, and s7commplus-lean where it models the same bytes. */
 #ifndef S7COMMPLUS_CODEC_H
