@@ -854,7 +854,8 @@ static s7commplus_status legitimate_v1(s7commplus_client *client, const char *pa
             goto done;
         }
         status = s7cp_build_plcsim_legitimation_blob(client->public_key, challenge, challenge_size, client->session_key,
-                                                     password, &plcsim_draws, blob);
+                                                     password, password != NULL ? strlen(password) : 0, &plcsim_draws,
+                                                     blob);
     }
     for (int attempt = 0; client->key_family != S7CP_KEY_FAMILY_PLCSIM && attempt < MAX_BLOB_DRAWS &&
                           status == S7COMMPLUS_ERR_PROTOCOL;
@@ -1733,7 +1734,8 @@ static s7commplus_status read_addresses(s7commplus_client *client, const s7cp_ad
     s7commplus_status status = request(client, S7CP_FN_GET_MULTI_VARIABLES, &payload, 4, &reply);
     if (status == S7COMMPLUS_OK) {
         uint64_t return_value = 0;
-        status = s7cp_parse_read_reply(reply.data, reply.size, count, results, &return_value);
+        int refused;
+        status = s7cp_parse_read_reply(reply.data, reply.size, count, results, &return_value, &refused);
         client->last_return_value = return_value;
         if (status == S7COMMPLUS_ERR_PROTOCOL || status == S7COMMPLUS_ERR_TRUNCATED || status == S7COMMPLUS_ERR_TOO_LONG ||
             status == S7COMMPLUS_ERR_RANGE || status == S7COMMPLUS_ERR_MALFORMED || status == S7COMMPLUS_ERR_UNSUPPORTED) {
@@ -1825,7 +1827,8 @@ static s7commplus_status write_addresses(s7commplus_client *client, const s7cp_a
     s7commplus_status status = request(client, S7CP_FN_SET_MULTI_VARIABLES, &payload, 4, &reply);
     if (status == S7COMMPLUS_OK) {
         uint64_t return_value = 0;
-        status = s7cp_parse_write_reply(reply.data, reply.size, count, errors, &return_value);
+        int refused;
+        status = s7cp_parse_write_reply(reply.data, reply.size, count, errors, &return_value, &refused);
         client->last_return_value = return_value;
         if (status != S7COMMPLUS_OK && status != S7COMMPLUS_ERR_PLC) {
             status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed SetMultiVariables reply");

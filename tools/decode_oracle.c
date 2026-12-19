@@ -8,6 +8,7 @@
 
 #include "../src/buffer.h"
 #include "../src/notification_internal.h"
+#include "oracle_kinds.h"
 #include "s7commplus/legitimation.h"
 #include "s7commplus/notification.h"
 #include "s7commplus/pvalue.h"
@@ -105,6 +106,16 @@ static void answer(char *line, uint8_t *buffer) {
         }
     }
     size_t consumed;
+    s7cp_buf result;
+    s7cp_buf_init(&result);
+    int handled = s7cp_oracle_kind(line, buffer, size, &result, &consumed);
+    if (handled >= 0) {
+        if (handled == 1 && !result.failed) printf("ok %.*s %zu\n", (int)result.size, (const char *)result.data, consumed);
+        else puts("err");
+        s7cp_buf_free(&result);
+        return;
+    }
+    s7cp_buf_free(&result);
     if (strcmp(line, "u32") == 0) {
         uint32_t value;
         if (s7commplus_vlq_decode_u32(buffer, size, &value, &consumed) == S7COMMPLUS_OK) {

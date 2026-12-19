@@ -130,6 +130,7 @@ void s7cp_encode_blob_pvalue(s7cp_buf *out, const uint8_t *data, size_t size);
 /* Per item of a GetMultiVariables reply: its value bytes, or its error. */
 typedef struct s7cp_read_result {
     int has_value;
+    int is_null;    /* the value is a NULL scalar */
     uint64_t error; /* non-zero: the PLC refused the item */
     s7cp_buf value;
 } s7cp_read_result;
@@ -137,10 +138,10 @@ typedef struct s7cp_read_result {
 /* Parse a GetMultiVariables reply payload for `count` items. A reply refused as a whole
  * gives every item the return value as its error. */
 s7commplus_status s7cp_parse_read_reply(const uint8_t *payload, size_t size, size_t count, s7cp_read_result *results,
-                                        uint64_t *return_value);
+                                        uint64_t *return_value, int *refused);
 /* Parse a SetMultiVariables reply: errors[i] is the PLC error of item i + 1, 0 when written. */
 s7commplus_status s7cp_parse_write_reply(const uint8_t *payload, size_t size, size_t count, uint64_t *errors,
-                                         uint64_t *return_value);
+                                         uint64_t *return_value, int *refused);
 
 /* GetVarSubStreamed of one attribute of `object_id` (the session): the challenge (303)
  * or the effective protection level (1842). The IntegrityId goes before the last 4 bytes. */

@@ -188,7 +188,8 @@ static void check_line(const char *kind, field *f, size_t n) {
         memcpy(draws.iv, f[4].bytes, 16);
         memcpy(draws.scalar, f[5].bytes, 32);
         uint8_t blob[S7CP_PLCSIM_LEGITIMATION_BLOB_SIZE];
-        CHECK(s7cp_build_plcsim_legitimation_blob(public_key, f[1].bytes, f[1].size, f[2].bytes, password, &draws,
+        CHECK(s7cp_build_plcsim_legitimation_blob(public_key, f[1].bytes, f[1].size, f[2].bytes, password,
+                                                  strlen(password), &draws,
                                                   blob) == S7COMMPLUS_OK);
         CHECK(equal(blob, &f[6], sizeof blob));
     } else if (strcmp(kind, "plcsim_security_key") == 0 && n == 4) {

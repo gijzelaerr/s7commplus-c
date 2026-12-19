@@ -100,7 +100,10 @@ static void test_variable_reply(void) {
     size = from_hex("8180808001", data);
     CHECK(s7cp_parse_variable_reply(data, size, &return_value, &value) == S7COMMPLUS_ERR_PLC && return_value != 0);
     size = from_hex("000003", data);
-    CHECK(s7cp_parse_variable_reply(data, size, &return_value, &value) == S7COMMPLUS_ERR_PROTOCOL);
+    CHECK(s7cp_parse_variable_reply(data, size, &return_value, &value) != S7COMMPLUS_OK);
+    /* Any scalar after the zero marker, as s7commplus-lean decodeVariableReply reads it. */
+    size = from_hex("000000080000002a", data);
+    CHECK(s7cp_parse_variable_reply(data, size, &return_value, &value) == S7COMMPLUS_OK && value.datatype == 8);
     size = from_hex("00001018ecac", data);
     CHECK(s7cp_parse_variable_reply(data, size, &return_value, &value) != S7COMMPLUS_OK);
 }

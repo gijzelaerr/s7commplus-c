@@ -1,1 +1,1 @@
-u32,u64,i32,i64,pvalue,challenge,level,mode,vartypes,varnames,notification,alarm
+u32,u64,i32,i64,pvalue,challenge,level,mode,sessioninfo,createobj,vartypes,varnames,notification,alarm,inflate,gcm24,plcsimblob,plcsimlegit,plcsimecho,presets,varreply,clock,im0,im1,im2,im3,readreply,writereply
