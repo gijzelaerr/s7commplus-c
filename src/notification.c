@@ -750,7 +750,7 @@ typedef struct text_entry {
 
 /* The alarm's texts (alarm._alarm_texts): a sparse BLOB array keyed by language << 16 | text id. */
 static s7commplus_status alarm_texts(s7commplus_alarm *alarm, const s7cp_value *value, const uint32_t *language_ids,
-                                     size_t language_count) {
+                                     size_t language_count, int raw) {
     if (value->kind != S7CP_VALUE_SPARSE || value->datatype != S7COMMPLUS_DT_BLOB || value->count == 0) {
         return S7COMMPLUS_OK;
     }
@@ -791,9 +791,16 @@ static s7commplus_status alarm_texts(s7commplus_alarm *alarm, const s7cp_value *
         s7cp_buf decoded, filled;
         s7cp_buf_init(&decoded);
         s7cp_buf_init(&filled);
-        s7cp_utf8_lossy(&decoded, entries[index].data, entries[index].size);
-        s7cp_interpolate_alarm_text(&filled, (const char *)decoded.data, decoded.size, alarm->associated_values,
-                                    alarm->associated_value_count);
+        if (raw) { /* the decoder oracle's: the bytes in hex */
+            for (size_t i = 0; i < entries[index].size; i++) {
+                s7cp_buf_u8(&filled, (uint8_t)"0123456789abcdef"[entries[index].data[i] >> 4]);
+                s7cp_buf_u8(&filled, (uint8_t)"0123456789abcdef"[entries[index].data[i] & 15]);
+            }
+        } else {
+            s7cp_utf8_lossy(&decoded, entries[index].data, entries[index].size);
+            s7cp_interpolate_alarm_text(&filled, (const char *)decoded.data, decoded.size, alarm->associated_values,
+                                        alarm->associated_value_count);
+        }
         s7cp_buf_free(&decoded);
         free(*target);
         *target = buf_to_string(&filled);
@@ -815,7 +822,7 @@ static s7commplus_status alarm_texts(s7commplus_alarm *alarm, const s7cp_value *
 
 /* One alarm-class object (alarm._alarm_from_object). */
 static s7commplus_status build_alarm(const s7cp_tree *tree, size_t first, size_t end, const uint32_t *language_ids,
-                                     size_t language_count, s7commplus_alarm *alarm) {
+                                     size_t language_count, int raw, s7commplus_alarm *alarm) {
     memset(alarm, 0, sizeof *alarm);
     int64_t *fields[4] = {&alarm->all_states_info, &alarm->domain, &alarm->message_type, &alarm->sequence_counter};
     for (size_t field = 0; field < 5; field++) {
@@ -894,7 +901,7 @@ static s7commplus_status build_alarm(const s7cp_tree *tree, size_t first, size_t
     }
     at = find_attribute(tree, first, end, ID_ALARM_TEXTS);
     if (at != end && tree->items[at].kind == S7CP_ITEM_ATTRIBUTE) {
-        S7CP_TRY(alarm_texts(alarm, &tree->items[at].value, language_ids, language_count));
+        S7CP_TRY(alarm_texts(alarm, &tree->items[at].value, language_ids, language_count, raw));
     }
     return S7COMMPLUS_OK;
 }
@@ -916,7 +923,7 @@ s7commplus_status s7cp_alarms_from_trees(const s7cp_tree *trees, size_t count, c
     for (size_t index = 0; index < count; index++) {
         if (!is_alarm_object(&trees[index])) continue;
         s7commplus_status status =
-            build_alarm(&trees[index], 0, object_end(&trees[index], 0), language_ids, language_count, &list[built]);
+            build_alarm(&trees[index], 0, object_end(&trees[index], 0), language_ids, language_count, 0, &list[built]);
         built++;
         if (status != S7COMMPLUS_OK) {
             s7cp_alarm_list_free(list, built);
@@ -1071,5 +1078,96 @@ s7commplus_status s7cp_alarm_oracle_text(const uint8_t *data, size_t size, s7cp_
         }
     }
     free_parts(&parts);
+    return status;
+}
+
+/* A state member's int(), as the record keeps it. */
+static void append_member_int(s7cp_buf *out, const s7cp_tree *tree, size_t end, uint32_t key, int has) {
+    size_t coming = find_attribute(tree, 0, end, ID_ALARM_COMING);
+    size_t state = coming != end ? coming : find_attribute(tree, 0, end, ID_ALARM_GOING);
+    int negative;
+    uint64_t magnitude;
+    size_t member = has && state != end ? find_member(tree, state, end, key) : end;
+    if (member != end && s7cp_value_int(&tree->items[member].value, &negative, &magnitude)) append_int(out, negative, magnitude);
+    else s7cp_buf_u8(out, '-');
+}
+
+static void append_hex(s7cp_buf *out, const uint8_t *data, size_t size) {
+    for (size_t i = 0; i < size; i++) {
+        s7cp_buf_u8(out, (uint8_t)"0123456789abcdef"[data[i] >> 4]);
+        s7cp_buf_u8(out, (uint8_t)"0123456789abcdef"[data[i] & 15]);
+    }
+}
+
+s7commplus_status s7cp_alarm_records_oracle_text(const uint8_t *data, size_t size, s7cp_buf *out, size_t *consumed) {
+    s7cp_reader reader = s7cp_reader_make(data, size);
+    s7commplus_status status = S7COMMPLUS_OK;
+    int first_record = 1;
+    while (status == S7COMMPLUS_OK && s7cp_reader_left(&reader) > 0 && reader.data[reader.offset] == 0xa1) {
+        s7cp_tree tree;
+        s7cp_tree_init(&tree);
+        status = s7cp_decode_tree(&reader, 0, &tree);
+        if (status != S7COMMPLUS_OK || !is_alarm_object(&tree)) {
+            s7cp_tree_free(&tree);
+            continue;
+        }
+        size_t end = object_end(&tree, 0);
+        s7commplus_alarm alarm;
+        status = build_alarm(&tree, 0, end, NULL, 0, 1, &alarm);
+        if (status == S7COMMPLUS_OK) {
+            if (!first_record) s7cp_buf_u8(out, ';');
+            first_record = 0;
+            for (size_t field = 0; field < 5; field++) {
+                int negative;
+                uint64_t magnitude;
+                alarm_field(&tree, 0, end, ALARM_VIEW_FIELDS[field], &negative, &magnitude);
+                append_int(out, negative, magnitude);
+                s7cp_buf_u8(out, '|');
+            }
+            size_t at = find_attribute(&tree, 0, end, ID_OBJECT_VARIABLE_TYPE_NAME);
+            if (at == end) {
+                /* no name: empty */
+            } else if (tree.items[at].kind == S7CP_ITEM_ATTRIBUTE && tree.items[at].value.kind == S7CP_VALUE_SCALAR &&
+                       tree.items[at].value.datatype == S7COMMPLUS_DT_WSTRING) {
+                append_hex(out, tree.items[at].value.scalar.data, tree.items[at].value.scalar.size);
+            } else {
+                s7cp_buf_u8(out, '?'); /* not a string: the Python name is str() of it */
+            }
+            const char *state = alarm.state == S7COMMPLUS_ALARM_COMING  ? "coming"
+                                : alarm.state == S7COMMPLUS_ALARM_GOING ? "going"
+                                                                        : "unknown";
+            s7cp_buf_u8(out, '|');
+            s7cp_buf_append(out, state, strlen(state));
+            s7cp_buf_u8(out, '|');
+            append_member_int(out, &tree, end, ID_STATE_TIMESTAMP, alarm.has_timestamp);
+            s7cp_buf_u8(out, '|');
+            append_member_int(out, &tree, end, ID_STATE_ACKNOWLEDGE_TIMESTAMP, alarm.has_acknowledge_timestamp);
+            s7cp_buf_u8(out, '|');
+            append_hex(out, alarm.hmi_info, alarm.hmi_info_size);
+            s7cp_buf_u8(out, '|');
+            for (size_t v = 0; v < alarm.associated_value_count; v++) {
+                if (v) s7cp_buf_u8(out, ',');
+                append_hex(out, alarm.associated_values[v].data, alarm.associated_values[v].size);
+            }
+            s7cp_buf_u8(out, '|');
+            for (size_t t = 0; t < alarm.text_count; t++) {
+                const s7commplus_alarm_text *text = &alarm.texts[t];
+                char number[16];
+                int length = snprintf(number, sizeof number, "%s%" PRIu32 "=", t ? "," : "", text->language_id);
+                s7cp_buf_append(out, number, (size_t)length);
+                s7cp_buf_append(out, text->info_text, strlen(text->info_text));
+                s7cp_buf_u8(out, '/');
+                s7cp_buf_append(out, text->alarm_text, strlen(text->alarm_text));
+                for (size_t extra = 0; extra < 9; extra++) {
+                    s7cp_buf_u8(out, '/');
+                    s7cp_buf_append(out, text->additional_texts[extra], strlen(text->additional_texts[extra]));
+                }
+            }
+        }
+        free_alarm(&alarm);
+        s7cp_tree_free(&tree);
+    }
+    *consumed = reader.offset;
+    if (status == S7COMMPLUS_OK && out->failed) status = S7COMMPLUS_ERR_NO_MEMORY;
     return status;
 }

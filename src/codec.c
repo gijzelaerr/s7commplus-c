@@ -2,6 +2,7 @@
 #include "tree.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void s7cp_encode_request_header(s7cp_buf *out, uint16_t function, uint16_t sequence, uint32_t session,
@@ -700,4 +701,81 @@ void s7cp_encode_alarm_explore_request(s7cp_buf *out) {
     }
     s7cp_buf_u32(out, 0);
     s7cp_buf_u8(out, 0);
+}
+
+s7commplus_status s7cp_v3_envelope_size(const uint8_t *data, size_t size, size_t *envelope) {
+    *envelope = 0;
+    if (size == 0) return S7COMMPLUS_OK;
+    if (size <= 1u + data[0]) return S7COMMPLUS_ERR_PROTOCOL;
+    *envelope = 1u + data[0];
+    return S7COMMPLUS_OK;
+}
+
+int s7cp_sort_incoming(const uint8_t *message, size_t size, uint16_t expected) {
+    if (size < 10) return S7CP_INCOMING_REPLY; /* the reply check rejects it */
+    if (message[0] == S7CP_OPCODE_NOTIFICATION) return S7CP_INCOMING_NOTIFICATION;
+    if (message[0] != S7CP_OPCODE_RESPONSE && message[0] != S7CP_OPCODE_RESPONSE2) return S7CP_INCOMING_UNEXPECTED;
+    uint16_t distance = (uint16_t)(expected - s7cp_get_u16(message + 7));
+    return distance != 0 && distance < 0x8000u ? S7CP_INCOMING_STALE : S7CP_INCOMING_REPLY;
+}
+
+s7commplus_status s7cp_decode_reference_list(const uint8_t *data, size_t size, uint8_t *counter, uint32_t **values,
+                                             s7cp_reference_item **items, size_t *item_count, size_t *consumed) {
+    *values = NULL;
+    *items = NULL;
+    *item_count = 0;
+    *consumed = 0;
+    s7cp_reader reader = s7cp_reader_make(data, size);
+    uint8_t flags, datatype;
+    uint32_t count;
+    S7CP_TRY(s7cp_read_u8(&reader, &flags));
+    S7CP_TRY(s7cp_read_u8(&reader, &datatype));
+    if (flags != 0x20 || datatype != S7COMMPLUS_DT_UDINT) return S7COMMPLUS_ERR_PROTOCOL;
+    S7CP_TRY(s7cp_read_vlq_u32(&reader, &count));
+    if (count < 3 || count > size) return S7COMMPLUS_ERR_PROTOCOL; /* each value takes a byte */
+    uint32_t *list = malloc(count * sizeof *list);
+    if (list == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
+    for (uint32_t index = 0; index < count; index++) {
+        s7commplus_status status = s7cp_read_vlq_u32(&reader, &list[index]);
+        if (status != S7COMMPLUS_OK) {
+            free(list);
+            return status;
+        }
+    }
+    if ((list[0] & 0xffffu) != 0 || list[0] >> 24 != 0x80u || list[1] != 0 || list[2] > count) {
+        free(list);
+        return S7COMMPLUS_ERR_PROTOCOL;
+    }
+    size_t n = list[2];
+    s7cp_reference_item *out = n ? calloc(n, sizeof *out) : NULL;
+    if (n && out == NULL) {
+        free(list);
+        return S7COMMPLUS_ERR_NO_MEMORY;
+    }
+    size_t at = 3;
+    for (size_t index = 0; index < n; index++) {
+        size_t left = count - at;
+        if (left < 6) goto malformed;
+        uint32_t header = list[at];
+        size_t ids = header & 0xffffu;
+        if (header >> 16 != 0x8004u || ids < 2 || list[at + 2] != 0 || ids - 1 > left - 6) goto malformed;
+        out[index].reference = list[at + 1];
+        out[index].area = list[at + 3];
+        out[index].crc = list[at + 4];
+        out[index].sub_area = list[at + 5];
+        out[index].lids = list + at + 6;
+        out[index].lid_count = ids - 1;
+        at += 6 + ids - 1;
+    }
+    if (at != count) goto malformed;
+    *counter = (uint8_t)(list[0] >> 16);
+    *values = list;
+    *items = out;
+    *item_count = n;
+    *consumed = reader.offset;
+    return S7COMMPLUS_OK;
+malformed:
+    free(list);
+    free(out);
+    return S7COMMPLUS_ERR_PROTOCOL;
 }

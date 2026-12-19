@@ -86,47 +86,22 @@ void s7cp_utf8_from_utf16be(s7cp_buf *out, const uint8_t *text, size_t size) {
 }
 
 int s7cp_utf8_valid(const uint8_t *text, size_t size) {
-    size_t i = 0;
-    while (i < size) {
-        uint8_t c = text[i];
-        if (c < 0x80) {
-            i++;
-            continue;
-        }
-        size_t extra;
-        uint8_t low = 0x80, high = 0xbf; /* the range of the second byte */
-        if (c >= 0xc2 && c <= 0xdf) {
-            extra = 1;
-        } else if (c >= 0xe0 && c <= 0xef) {
-            extra = 2;
-            if (c == 0xe0) low = 0xa0;
-            if (c == 0xed) high = 0x9f;
-        } else if (c >= 0xf0 && c <= 0xf4) {
-            extra = 3;
-            if (c == 0xf0) low = 0x90;
-            if (c == 0xf4) high = 0x8f;
-        } else {
-            return 0;
-        }
-        if (size - i <= extra) return 0;
-        if (text[i + 1] < low || text[i + 1] > high) return 0;
-        for (size_t k = 2; k <= extra; k++) {
-            if ((text[i + k] & 0xc0) != 0x80) return 0;
-        }
-        i += extra + 1;
-    }
-    return 1;
+    s7cp_buf decoded;
+    s7cp_buf_init(&decoded);
+    s7cp_utf8_lossy(&decoded, text, size);
+    int valid = !decoded.failed && decoded.size == size && (size == 0 || memcmp(decoded.data, text, size) == 0);
+    s7cp_buf_free(&decoded);
+    return valid;
 }
 
-void s7cp_utf8_from_object_name(s7cp_buf *out, const uint8_t *text, size_t size) {
+void s7cp_object_name(s7cp_buf *out, const uint8_t *value, size_t size) {
     size_t start = out->size;
-    if (size == 0) return;
-    if (memchr(text, 0, size) != NULL) {
-        s7cp_utf8_from_utf16be(out, text, size);
-    } else if (s7cp_utf8_valid(text, size)) {
-        s7cp_buf_append(out, text, size);
+    if (size > 0 && memchr(value, 0, size) != NULL) {
+        s7cp_utf8_from_utf16be(out, value, size);
+    } else if (s7cp_utf8_valid(value, size)) {
+        s7cp_buf_append(out, value, size);
     } else {
-        s7cp_utf8_from_latin1(out, text, size);
+        s7cp_utf8_from_latin1(out, value, size);
     }
     while (out->size > start && out->data[out->size - 1] == 0) out->size--;
 }

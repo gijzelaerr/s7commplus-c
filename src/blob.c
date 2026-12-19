@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "buffer.h"
+#include "blob_internal.h"
 #include "inflate.h"
 
 #define MAX_TEXT ((size_t)64 << 20)
@@ -190,9 +191,18 @@ static s7commplus_status inflate_status(s7cp_inflate_result result) {
     return S7COMMPLUS_ERR_MALFORMED;
 }
 
-s7commplus_status s7commplus_decompress_blob(const uint8_t *data, size_t size, size_t offset, char **text,
-                                             size_t *text_size) {
-    if (text == NULL || (data == NULL && size > 0)) return S7COMMPLUS_ERR_ARGUMENT;
+/* A dictionary to use instead of the loaded ones (the decoder oracle's). */
+typedef struct given_dictionary {
+    int present; /* 0: no dictionary at all */
+    const uint8_t *data;
+    size_t size;
+} given_dictionary;
+
+/* decompress_blob, with `given` (when not NULL) as the only dictionary, and *truncated set
+ * when a preset-dictionary stream ends before its final block. */
+static s7commplus_status decompress_at(const uint8_t *data, size_t size, size_t offset, const given_dictionary *given,
+                                       char **text, size_t *text_size, int *truncated) {
+    *truncated = 0;
     *text = NULL;
     if (text_size != NULL) *text_size = 0;
     if (offset > size) offset = size; /* as a Python slice */
@@ -202,11 +212,23 @@ s7commplus_status s7commplus_decompress_blob(const uint8_t *data, size_t size, s
     s7cp_buf_init(&out);
     s7commplus_status status;
     if (length >= 6 && stream[0] == 0x78 && (stream[1] & 0x20) != 0) {
-        int index = preset_index(s7cp_get_u32(stream + 2));
-        if (index < 0 || dictionaries[index].data == NULL) return S7COMMPLUS_ERR_UNSUPPORTED;
+        const uint8_t *dictionary;
+        size_t dictionary_size;
+        if (given != NULL) {
+            if (!given->present || adler32(given->data, given->size) != s7cp_get_u32(stream + 2)) {
+                return S7COMMPLUS_ERR_UNSUPPORTED;
+            }
+            dictionary = given->data;
+            dictionary_size = given->size;
+        } else {
+            int index = preset_index(s7cp_get_u32(stream + 2));
+            if (index < 0 || dictionaries[index].data == NULL) return S7COMMPLUS_ERR_UNSUPPORTED;
+            dictionary = dictionaries[index].data;
+            dictionary_size = dictionaries[index].size;
+        }
         /* zlib's streaming inflate: a stream cut short gives what was decoded. */
-        s7cp_inflate_result result = s7cp_inflate(stream + 6, length - 6, dictionaries[index].data,
-                                                  dictionaries[index].size, MAX_TEXT, &out, NULL);
+        s7cp_inflate_result result = s7cp_inflate(stream + 6, length - 6, dictionary, dictionary_size, MAX_TEXT, &out, NULL);
+        *truncated = result == S7CP_INFLATE_TRUNCATED;
         status = result == S7CP_INFLATE_TRUNCATED ? S7COMMPLUS_OK : inflate_status(result);
     } else {
         /* zlib.decompress: a complete stream with a valid header and Adler-32. */
@@ -239,6 +261,13 @@ s7commplus_status s7commplus_decompress_blob(const uint8_t *data, size_t size, s
     return S7COMMPLUS_OK;
 }
 
+s7commplus_status s7commplus_decompress_blob(const uint8_t *data, size_t size, size_t offset, char **text,
+                                             size_t *text_size) {
+    if (text == NULL || (data == NULL && size > 0)) return S7COMMPLUS_ERR_ARGUMENT;
+    int truncated;
+    return decompress_at(data, size, offset, NULL, text, text_size, &truncated);
+}
+
 static const uint8_t *find_pair(const uint8_t *data, size_t size, uint8_t first, uint8_t second) {
     for (size_t i = 0; i + 1 < size; i++) {
         if (data[i] == first && data[i + 1] == second) return data + i;
@@ -246,7 +275,10 @@ static const uint8_t *find_pair(const uint8_t *data, size_t size, uint8_t first,
     return NULL;
 }
 
-s7commplus_status s7commplus_find_and_decompress(const uint8_t *data, size_t size, char **text, size_t *text_size) {
+/* find_and_decompress; `refuse_truncated` makes a preset stream cut short an
+ * S7COMMPLUS_ERR_TRUNCATED, where Python's answer is whatever it decoded. */
+static s7commplus_status find_and_decompress(const uint8_t *data, size_t size, const given_dictionary *given,
+                                             int refuse_truncated, char **text, size_t *text_size) {
     static const uint8_t MAGICS[] = {0x7d, 0x01, 0x5e, 0x9c, 0xda};
     if (text == NULL || (data == NULL && size > 0)) return S7COMMPLUS_ERR_ARGUMENT;
     *text = NULL;
@@ -254,12 +286,29 @@ s7commplus_status s7commplus_find_and_decompress(const uint8_t *data, size_t siz
     for (size_t m = 0; m < sizeof MAGICS; m++) {
         const uint8_t *found = data != NULL ? find_pair(data, size, 0x78, MAGICS[m]) : NULL;
         if (found == NULL) continue;
-        s7commplus_status status = s7commplus_decompress_blob(data, size, (size_t)(found - data), text, text_size);
+        int truncated;
+        s7commplus_status status = decompress_at(data, size, (size_t)(found - data), given, text, text_size, &truncated);
+        if (truncated && refuse_truncated) { /* whether or not the part decoded is UTF-8 */
+            free(*text);
+            *text = NULL;
+            if (text_size != NULL) *text_size = 0;
+            return S7COMMPLUS_ERR_TRUNCATED;
+        }
         if (status == S7COMMPLUS_OK) return S7COMMPLUS_OK;
         if (status == S7COMMPLUS_ERR_NO_MEMORY) return status;
         /* Python moves on after a ValueError or zlib.error. */
     }
     return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7commplus_find_and_decompress(const uint8_t *data, size_t size, char **text, size_t *text_size) {
+    return find_and_decompress(data, size, NULL, 0, text, text_size);
+}
+
+s7commplus_status s7cp_find_and_decompress_with(const uint8_t *data, size_t size, const uint8_t *dictionary,
+                                                size_t dictionary_size, char **text, size_t *text_size) {
+    given_dictionary given = {dictionary != NULL, dictionary, dictionary_size};
+    return find_and_decompress(data, size, &given, 1, text, text_size);
 }
 
 int s7commplus_next_preset_header(const uint8_t *data, size_t size, size_t *position,

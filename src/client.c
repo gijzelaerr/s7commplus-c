@@ -15,6 +15,7 @@
 #include "keyed.h"
 #include "s7commplus/legitimation.h"
 #include "codec.h"
+#include "tree.h"
 #include "notification_internal.h"
 #include "session_key.h"
 #include "tls.h"
@@ -469,10 +470,10 @@ static s7commplus_status fill(s7commplus_client *client, size_t needed, int64_t 
 /* One message: SystemEvents are checked and skipped, and the fragments of a split message
  * are joined until the trailer (_session_core._reassemble). `message` receives the data of
  * every fragment; `version` the frame version. */
-static s7commplus_status receive_message(s7commplus_client *client, s7cp_buf *message, uint8_t *version,
-                                         int64_t deadline) {
+static s7commplus_status receive_fragments(s7commplus_client *client, s7cp_buf *message, uint8_t *version,
+                                           int64_t deadline) {
     unsigned system_events = 0, fragments = 0;
-    int have_version = 0;
+    int have_version = 0, after_event = 0;
     s7cp_fragment_verifier verifier;
     if (client->session_key_active) s7cp_fragment_verifier_init(&verifier, client->session_key);
     s7cp_buf_clear(message);
@@ -484,6 +485,13 @@ static s7commplus_status receive_message(s7commplus_client *client, s7cp_buf *me
         }
         uint8_t frame_version = header[1];
         size_t length = s7cp_get_u16(header + 2);
+        if (frame_version == S7CP_SYSTEM_EVENT && length == 0 && after_event) {
+            /* The SystemEvent's own trailer, which some PLCs send. */
+            s7cp_buf_consume(&client->rx, 4);
+            after_event = 0;
+            continue;
+        }
+        after_event = frame_version == S7CP_SYSTEM_EVENT;
         if (frame_version == S7CP_SYSTEM_EVENT) {
             int64_t return_value;
             S7CP_TRY(fill(client, 4 + length, deadline));
@@ -536,12 +544,19 @@ static s7commplus_status receive_message(s7commplus_client *client, s7cp_buf *me
             break;
         }
     }
+    return S7COMMPLUS_OK;
+}
+
+static s7commplus_status receive_message(s7commplus_client *client, s7cp_buf *message, uint8_t *version,
+                                         int64_t deadline) {
+    S7CP_TRY(receive_fragments(client, message, version, deadline));
     if (*version == S7CP_V3 && !client->session_key_active) {
         /* Without a SessionKey nothing checks the integrity envelope; the data follows it. */
-        if (message->size < 1 || message->size <= 1u + message->data[0]) {
+        size_t envelope;
+        if (s7cp_v3_envelope_size(message->data, message->size, &envelope) != S7COMMPLUS_OK) {
             return fail(client, S7COMMPLUS_ERR_PROTOCOL, "truncated S7CommPlus V3 integrity envelope");
         }
-        s7cp_buf_consume(message, 1u + message->data[0]);
+        s7cp_buf_consume(message, envelope);
     }
     return S7COMMPLUS_OK;
 }
@@ -562,7 +577,8 @@ static s7commplus_status receive_reply(s7commplus_client *client, uint16_t funct
             return status;
         }
         client->last_frame_version = version;
-        if (reply->size >= 1 && reply->data[0] == S7CP_OPCODE_NOTIFICATION) {
+        int sort = s7cp_sort_incoming(reply->data, reply->size, sequence);
+        if (sort == S7CP_INCOMING_NOTIFICATION) {
             /* Kept for s7commplus_client_receive_notification. */
             if (frame_queue_push(&client->notifications, reply->data, reply->size) != S7COMMPLUS_OK) {
                 abandon(client);
@@ -570,25 +586,23 @@ static s7commplus_status receive_reply(s7commplus_client *client, uint16_t funct
             }
             continue;
         }
-        if (reply->size < 10) {
+        if (sort == S7CP_INCOMING_UNEXPECTED) {
             abandon(client);
-            return fail(client, S7COMMPLUS_ERR_PROTOCOL, "reply too short (%zu bytes)", reply->size);
+            return fail(client, S7COMMPLUS_ERR_PROTOCOL, "unexpected opcode 0x%02x while waiting for a reply", reply->data[0]);
         }
-        uint8_t opcode = reply->data[0];
-        if (opcode != S7CP_OPCODE_RESPONSE && opcode != S7CP_OPCODE_RESPONSE2) {
-            abandon(client);
-            return fail(client, S7COMMPLUS_ERR_PROTOCOL, "unexpected opcode 0x%02x while waiting for a reply", opcode);
-        }
-        uint16_t got_function = s7cp_get_u16(reply->data + 3);
-        uint16_t got_sequence = s7cp_get_u16(reply->data + 7);
-        uint16_t distance = (uint16_t)(sequence - got_sequence);
-        if (distance != 0 && distance < 0x8000u) {
+        if (sort == S7CP_INCOMING_STALE) {
             if (++stale > MAX_STALE_REPLIES) {
                 abandon(client);
                 return fail(client, S7COMMPLUS_ERR_PROTOCOL, "too many stale replies");
             }
             continue;
         }
+        if (reply->size < 10) {
+            abandon(client);
+            return fail(client, S7COMMPLUS_ERR_PROTOCOL, "reply too short (%zu bytes)", reply->size);
+        }
+        uint16_t got_function = s7cp_get_u16(reply->data + 3);
+        uint16_t got_sequence = s7cp_get_u16(reply->data + 7);
         if (got_sequence != sequence) {
             abandon(client);
             return fail(client, S7COMMPLUS_ERR_PROTOCOL, "reply sequence %u, expected %u", got_sequence, sequence);
@@ -3784,5 +3798,21 @@ s7commplus_status s7commplus_write_value(s7commplus_client *client, const char *
     }
     status = s7commplus_write_tag(client, name, data, size);
     free(data);
+    return status;
+}
+
+/* For the decoder oracle: one whole message read from `data` alone, as receive_reply's
+ * reassembly reads it (SystemEvents skipped, fragments joined, no V3 envelope removed);
+ * bytes left over are an error. */
+s7commplus_status s7cp_reassemble_message(const uint8_t *data, size_t size, uint8_t *version, s7cp_buf *message) {
+    s7commplus_client *client = calloc(1, sizeof *client);
+    if (client == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
+    s7cp_buf_init(&client->rx);
+    s7cp_buf_init(message);
+    s7cp_buf_append(&client->rx, data, size);
+    s7commplus_status status = client->rx.failed ? S7COMMPLUS_ERR_NO_MEMORY : receive_fragments(client, message, version, 0);
+    if (status == S7COMMPLUS_OK && client->rx.size != 0) status = S7COMMPLUS_ERR_PROTOCOL;
+    s7cp_buf_free(&client->rx);
+    free(client);
     return status;
 }

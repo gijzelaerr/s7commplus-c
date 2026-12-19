@@ -42,6 +42,9 @@ typedef enum s7commplus_db_kind {
 typedef struct s7commplus_block_text {
     char *language; /**< e.g. "en-US"; an unknown LCID as its decimal number */
     char *text;     /**< UTF-8 */
+    uint32_t lcid;  /**< the Windows language id the PLC sent */
+    uint8_t *raw;   /**< the WString's bytes as sent (`text` replaces invalid UTF-8) */
+    size_t raw_size; /**< the size of `raw` */
 } s7commplus_block_text;
 
 /** A block's properties. A pointer is NULL and a has_ flag 0 when the PLC did not send the

@@ -180,4 +180,36 @@ void s7cp_encode_alarm_subscription_request(s7cp_buf *out, uint32_t container, i
 /* The EXPLORE of the alarm subsystem's active alarms (alarm.build_alarm_explore_request). */
 void s7cp_encode_alarm_explore_request(s7cp_buf *out);
 
+/* The size of a V3 frame's integrity envelope (its digest length byte and digest), which
+ * the data of an unkeyed V3 message follows; none for empty data. */
+s7commplus_status s7cp_v3_envelope_size(const uint8_t *data, size_t size, size_t *envelope);
+
+/* What a reply wait does with a message (from its opcode) while it waits for the reply
+ * with sequence number `expected` (_session_core._sort_incoming). */
+#define S7CP_INCOMING_REPLY 0
+#define S7CP_INCOMING_STALE 1
+#define S7CP_INCOMING_NOTIFICATION 2
+#define S7CP_INCOMING_UNEXPECTED (-1)
+int s7cp_sort_incoming(const uint8_t *message, size_t size, uint16_t expected);
+
+/* One whole message read from `data` alone, as a reply wait reassembles it: SystemEvents
+ * skipped, fragments joined, the V3 envelope kept; leftover bytes fail (client.c). */
+s7commplus_status s7cp_reassemble_message(const uint8_t *data, size_t size, uint8_t *version, s7cp_buf *message);
+
+/* One item of a subscription's reference list. */
+typedef struct {
+    uint32_t reference;
+    uint32_t area;
+    uint32_t crc;
+    uint32_t sub_area;
+    const uint32_t *lids; /* into the values s7cp_decode_reference_list returns */
+    size_t lid_count;
+} s7cp_reference_item;
+
+/* A subscription's reference list attribute value (a UDInt array), as
+ * s7commplus_client_create_subscription writes it. `values` and `items` are allocated;
+ * free both. `consumed` is the bytes the array took. */
+s7commplus_status s7cp_decode_reference_list(const uint8_t *data, size_t size, uint8_t *counter, uint32_t **values,
+                                             s7cp_reference_item **items, size_t *item_count, size_t *consumed);
+
 #endif
