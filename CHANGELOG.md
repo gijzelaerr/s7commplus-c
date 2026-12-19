@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Password legitimation picks the new exchange for every S7-1200 G2, not only the order numbers
+  ending in `50-0XB0`: the CPU 1216C/1217C G2 (`51-0XB0`) and every SIPLUS G2 got none at V4.2,
+  so no password was sent. SIPLUS RAIL (`6AG2 ...`) order numbers are read too, as
+  s7commplus does (gijzelaerr/s7commplus-python#327).
+- The device table holds every CPU of TIA Portal V21.1's catalog (348 entries, was 76).
 - The decoder oracles check all 44 kinds of the s7commplus-lean conformance corpus
   (was 12). Fixes for what the new kinds found, each now as strict as s7commplus-lean:
   - A GetMultiVariables or SetMultiVariables reply must end its value and error lists with
