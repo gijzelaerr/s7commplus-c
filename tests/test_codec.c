@@ -316,6 +316,40 @@ static void test_values(void) {
     CHECK(s7commplus_pvalue_encode_number(S7COMMPLUS_DT_BLOB, 0, encoded, sizeof encoded) == 0);
 }
 
+static void test_reassembly(void) {
+    uint8_t data[64], version = 0;
+    s7cp_buf message;
+    /* A SystemEvent with its own trailer between two fragments (corpus reassemble-006). */
+    size_t size = from_hex("72010002320072fe001000000000000004a8000000000000000072fe0000720100010572010000", data);
+    CHECK(s7cp_reassemble_message(data, size, &version, &message) == S7COMMPLUS_OK && version == 1 && message.size == 3 &&
+          memcmp(message.data, "\x32\x00\x05", 3) == 0);
+    s7cp_buf_free(&message);
+    /* Bytes after the message are not part of it. */
+    size = from_hex("7201000132720100000000", data);
+    CHECK(s7cp_reassemble_message(data, size, &version, &message) == S7COMMPLUS_ERR_PROTOCOL);
+    s7cp_buf_free(&message);
+    /* A short notification is a reply to the wait, which then rejects it as too short. */
+    CHECK(s7cp_sort_incoming((const uint8_t *)"\x33\x00", 2, 1) == S7CP_INCOMING_REPLY);
+    size = from_hex("32000000000000000100", data);
+    CHECK(s7cp_sort_incoming(data, size, 2) == S7CP_INCOMING_STALE && s7cp_sort_incoming(data, size, 1) == S7CP_INCOMING_REPLY);
+}
+
+static void test_reference_list(void) {
+    uint8_t data[64], counter = 0;
+    uint32_t *values;
+    s7cp_reference_item *items;
+    size_t count, consumed;
+    /* Counter 7, one item: reference 1, area 0x8a0e0001, CRC 0, sub-area 0x9f6, LID 2. */
+    size_t size = from_hex("20040a88809c800000018880908002010088d0b8800100937602", data);
+    CHECK(s7cp_decode_reference_list(data, size, &counter, &values, &items, &count, &consumed) == S7COMMPLUS_OK &&
+          counter == 7 && count == 1 && consumed == size && items[0].reference == 1 && items[0].lid_count == 1 &&
+          items[0].lids[0] == 2);
+    free(values);
+    free(items);
+    data[1] = 0x07; /* not UDInt */
+    CHECK(s7cp_decode_reference_list(data, size, &counter, &values, &items, &count, &consumed) == S7COMMPLUS_ERR_PROTOCOL);
+}
+
 int main(void) {
     test_vlq_encoders();
     test_requests();
@@ -323,6 +357,8 @@ int main(void) {
     test_write_reply();
     test_create_object_reply();
     test_system_event();
+    test_reassembly();
+    test_reference_list();
     test_values();
     if (failures) {
         fprintf(stderr, "%d checks failed\n", failures);

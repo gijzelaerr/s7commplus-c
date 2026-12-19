@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The decoder oracles check 28 of the 44 kinds of the s7commplus-lean conformance corpus
+- The decoder oracles check all 44 kinds of the s7commplus-lean conformance corpus
   (was 12). Fixes for what the new kinds found, each now as strict as s7commplus-lean:
   - A GetMultiVariables or SetMultiVariables reply must end its value and error lists with
     item 0; a reply cut short was read as complete.
@@ -14,6 +14,20 @@
   - A GetVarSubStreamed reply may carry any scalar after the zero marker.
   - Device strings are trimmed of 0x1c to 0x1f too, as Python's `str.strip` does.
   - A PLCSIM legitimation password may contain NUL bytes.
+  - A SystemEvent's own trailer (`72 fe 00 00`) no longer fails the reply that follows it.
+  - A message shorter than a reply header is refused as a short reply, not queued as a
+    notification.
+- Names of program objects, comment objects and blocks are read as UTF-8 first and as
+  Latin-1 when they are not valid UTF-8, as the Python client does since its #326 (they were
+  Latin-1, or lossy UTF-8 for blocks).
+- A top-level Bool takes both its optimized and standard bit offsets from the
+  BitoffsetinfoFlags, as the Python client does since its #310 (an S7-1500, FW V2.9); the
+  optimized bit was read from the AttributeFlags.
+- `s7commplus_program_object` gains `has_language`/`language`, `knowhow_protected` and
+  `unlinked` (C++ `ProgramObject::language`, `knowhow_protected`, `unlinked`), read when the
+  reply carries them. `s7commplus_block_text` gains `lcid`, `raw` and `raw_size`. Both
+  structs grew: rebuild code that uses them (ABI change).
+- The emulator tests run against s7commplus-python master (cc507c0).
 
 ## 0.1.0 (2026-12-15)
 

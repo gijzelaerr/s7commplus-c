@@ -236,6 +236,10 @@ typedef struct s7commplus_program_object {
     char *name;        /**< UTF-8, "" when the PLC sent none */
     int has_block_number;
     uint32_t block_number;
+    int has_language;       /**< whether the reply carried Block.BlockLanguage (2523) */
+    uint32_t language;      /**< its number (s7commplus BlockLanguage) */
+    int knowhow_protected;  /**< Block.KnowhowProtected (0x9DC): a nonzero integer, or any other value */
+    int unlinked;           /**< Block.Unlinked (0x9DF); 0 when the reply does not carry it */
 } s7commplus_program_object;
 
 /** Every object of the PLC program (an EXPLORE of the program asking for names and block

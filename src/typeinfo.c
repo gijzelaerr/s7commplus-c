@@ -552,8 +552,13 @@ static void emit(walker *w, const s7commplus_vartype *vte, const offset_info *oi
     }
     unsigned attribute_bit = vte->attribute_flags & 7u;
     if (vte->softdatatype == SDT_BOOL) {
-        v->opt_bitoffset = attribute_bit;
-        v->nonopt_bitoffset = (vte->bitoffset_flags & 0x08) ? (uint32_t)((vte->bitoffset_flags & 0x70) >> 4) : attribute_bit;
+        /* A top-level member (POffsetInfoType 8) keeps both bits in the BitoffsetinfoFlags,
+         * standard in bits 4..6 and optimized in bits 0..2 (an S7-1500, FW V2.9; s7commplus
+         * #310); a struct member keeps its bit in the AttributeFlags. */
+        int top_level = (vte->attribute_flags >> 12) == 8;
+        uint32_t standard_bit = (uint32_t)((vte->bitoffset_flags & 0x70) >> 4);
+        v->opt_bitoffset = top_level ? (uint32_t)(vte->bitoffset_flags & 7u) : attribute_bit;
+        v->nonopt_bitoffset = top_level || (vte->bitoffset_flags & 0x08) ? standard_bit : attribute_bit;
     } else if (vte->softdatatype == SDT_BBOOL) {
         v->opt_bitoffset = vte->bitoffset_flags & 7u;
     }
@@ -871,12 +876,19 @@ int s7cp_find_type_info_time(const uint8_t *payload, size_t size, uint32_t relat
 /* --- Program objects (s7commplus _parse_program_objects) --- */
 
 #define ID_BLOCK_BLOCK_NUMBER 2521u
+#define ID_BLOCK_BLOCK_LANGUAGE 2523u
+#define ID_BLOCK_KNOWHOW_PROTECTED 0x9DCu
+#define ID_BLOCK_UNLINKED 0x9DFu
 
 typedef struct open_object {
     uint32_t rid, class_id;
     char *name;
     int has_block_number;
     uint32_t block_number;
+    int has_language;
+    uint32_t language;
+    int knowhow_protected;
+    int unlinked;
 } open_object;
 
 void s7commplus_program_objects_free(s7commplus_program_object *objects, size_t count) {
@@ -890,9 +902,7 @@ void s7commplus_program_objects_free(s7commplus_program_object *objects, size_t 
 static char *object_name(const uint8_t *value, size_t size) {
     s7cp_buf text;
     s7cp_buf_init(&text);
-    if (memchr(value, 0, size) != NULL) s7cp_utf8_from_utf16be(&text, value, size);
-    else s7cp_utf8_from_latin1(&text, value, size);
-    while (text.size > 0 && text.data[text.size - 1] == 0) text.size--;
+    s7cp_object_name(&text, value, size);
     char *name = text.failed ? NULL : copy_string(&text);
     s7cp_buf_free(&text);
     return name;
@@ -953,6 +963,10 @@ s7commplus_status s7cp_parse_program_objects(const uint8_t *payload, size_t size
             done->class_id = object->class_id;
             done->has_block_number = object->has_block_number;
             done->block_number = object->block_number;
+            done->has_language = object->has_language;
+            done->language = object->language;
+            done->knowhow_protected = object->knowhow_protected;
+            done->unlinked = object->unlinked;
             done->name = object->name != NULL ? object->name : calloc(1, 1);
             object->name = NULL;
             if (done->name == NULL) {
@@ -980,6 +994,27 @@ s7commplus_status s7cp_parse_program_objects(const uint8_t *payload, size_t size
                 }
                 free(object->name);
                 object->name = name;
+            } else if (id == ID_BLOCK_BLOCK_LANGUAGE) {
+                /* A USInt's first byte, or a UInt's or Word's first two. */
+                if (value.size > 0 && !(flags & 0x10) && datatype == S7COMMPLUS_DT_USINT) {
+                    object->language = value.data[0];
+                    object->has_language = 1;
+                } else if (value.size >= 2 && !(flags & 0x10) &&
+                           (datatype == S7COMMPLUS_DT_UINT || datatype == S7COMMPLUS_DT_WORD)) {
+                    object->language = (uint32_t)value.data[0] << 8 | value.data[1];
+                    object->has_language = 1;
+                }
+            } else if (id == ID_BLOCK_KNOWHOW_PROTECTED) {
+                /* A scalar integer counts by being zero or not; any other value protects. */
+                int integer = !(flags & 0x10) &&
+                              (datatype == S7COMMPLUS_DT_USINT || datatype == S7COMMPLUS_DT_UINT ||
+                               datatype == S7COMMPLUS_DT_UDINT || datatype == S7COMMPLUS_DT_BYTE ||
+                               datatype == S7COMMPLUS_DT_WORD || datatype == S7COMMPLUS_DT_DWORD);
+                int nonzero = 0;
+                for (size_t i = 0; i < value.size; i++) nonzero |= value.data[i] != 0;
+                object->knowhow_protected = integer ? nonzero : 1;
+            } else if (id == ID_BLOCK_UNLINKED) {
+                if (value.size > 0) object->unlinked = value.data[0] != 0;
             } else if (id == ID_BLOCK_BLOCK_NUMBER && value.size > 0 && !(flags & 0x10) &&
                        (datatype == S7COMMPLUS_DT_UINT || datatype == S7COMMPLUS_DT_UDINT)) {
                 uint32_t number = 0;
