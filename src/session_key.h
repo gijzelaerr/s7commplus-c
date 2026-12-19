@@ -102,6 +102,10 @@ int s7cp_p256_valid_scalar(const uint8_t scalar[32]);
 /* scalar * point (the generator for NULL), both as big-endian x || y. ARGUMENT for a point
  * that is not on the curve, PROTOCOL for the point at infinity. */
 s7commplus_status s7cp_p256_multiply(const uint8_t scalar[32], const uint8_t *point, uint8_t out[64]);
+/* HarpoS7's AES-GCM (a 24-bit counter, GHASH over the 16-byte IV, no associated data):
+ * `size` bytes of ciphertext to `out` and the tag. */
+void s7cp_gcm24_encrypt(const uint8_t key[16], const uint8_t iv[16], const uint8_t *in, size_t size, uint8_t *out,
+                        uint8_t tag[16]);
 /* SHA-256 of the 24 key bytes and 01 02 .. 0F 00, cut to 16 bytes. */
 void s7cp_plcsim_challenge_key(const uint8_t key[24], uint8_t out[16]);
 /* The 216-byte SecurityKey blob and the session key. ARGUMENT for a public key that is not
@@ -109,10 +113,11 @@ void s7cp_plcsim_challenge_key(const uint8_t key[24], uint8_t out[16]);
 s7commplus_status s7cp_build_plcsim_blob(const uint8_t public_key[64], const uint8_t *challenge, size_t challenge_size,
                                          const s7cp_plcsim_draws *draws, uint8_t blob[S7CP_PLCSIM_BLOB_SIZE],
                                          uint8_t session_key[S7CP_SESSION_KEY_SIZE]);
-/* The 284-byte answer to a PLCSIM password legitimation challenge (at least 20 bytes). */
+/* The 284-byte answer to a PLCSIM password legitimation challenge (at least 20 bytes), for
+ * the password's `password_size` UTF-8 bytes. */
 s7commplus_status s7cp_build_plcsim_legitimation_blob(const uint8_t public_key[64], const uint8_t *challenge,
                                                       size_t challenge_size, const uint8_t session_key[24],
-                                                      const char *password, const s7cp_plcsim_legitimation_draws *draws,
+                                                      const char *password, size_t password_size, const s7cp_plcsim_legitimation_draws *draws,
                                                       uint8_t blob[S7CP_PLCSIM_LEGITIMATION_BLOB_SIZE]);
 
 #endif

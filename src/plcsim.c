@@ -395,6 +395,14 @@ static void gcm_tag(gcm24 *g, uint8_t tag[16]) {
     s7cp_wipe(mask, sizeof mask);
 }
 
+void s7cp_gcm24_encrypt(const uint8_t key[16], const uint8_t iv[16], const uint8_t *in, size_t size, uint8_t *out,
+                        uint8_t tag[16]) {
+    gcm24 g;
+    gcm_start(&g, key, iv);
+    gcm_encrypt(&g, in, size, out);
+    gcm_tag(&g, tag);
+}
+
 /* --- Key derivation and the seed --- */
 
 void s7cp_plcsim_challenge_key(const uint8_t key[24], uint8_t out[16]) {
@@ -487,7 +495,7 @@ s7commplus_status s7cp_build_plcsim_blob(const uint8_t public_key[64], const uin
 
 s7commplus_status s7cp_build_plcsim_legitimation_blob(const uint8_t public_key[64], const uint8_t *challenge,
                                                       size_t challenge_size, const uint8_t session_key[24],
-                                                      const char *password, const s7cp_plcsim_legitimation_draws *draws,
+                                                      const char *password, size_t password_size, const s7cp_plcsim_legitimation_draws *draws,
                                                       uint8_t blob[S7CP_PLCSIM_LEGITIMATION_BLOB_SIZE]) {
     if (challenge_size < 20) return S7COMMPLUS_ERR_ARGUMENT;
     static const uint8_t zero[16] = {0};
@@ -519,8 +527,7 @@ s7commplus_status s7cp_build_plcsim_legitimation_blob(const uint8_t public_key[6
         gcm_start(&gcm, challenge_key, draws->iv);
         gcm_encrypt(&gcm, zero, 16, p);
         p += 16;
-        const char *text = password != NULL ? password : "";
-        s7cp_sha1((const uint8_t *)text, strlen(text), secret);
+        s7cp_sha1((const uint8_t *)(password != NULL ? password : ""), password != NULL ? password_size : 0, secret);
         memcpy(secret + 20, challenge, 12);
         gcm_encrypt(&gcm, secret, 32, p);
         p += 32;

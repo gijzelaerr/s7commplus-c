@@ -1,4 +1,5 @@
 #include "codec.h"
+#include "tree.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -186,6 +187,16 @@ s7commplus_status s7cp_parse_create_object_reply(const uint8_t *body, size_t siz
         if (index == 1) reply->subscription_container_id = id;
     }
     if (object_count == 0) return S7COMMPLUS_ERR_PLC;
+    {
+        /* The objects must form a well-formed tree, as s7commplus-lean decodeCreateObjectReply
+         * reads them; the scan below then picks the attributes out of it. */
+        s7cp_reader tree_reader = reader;
+        s7cp_tree tree;
+        s7cp_tree_init(&tree);
+        s7commplus_status tree_status = s7cp_decode_tree(&tree_reader, 0, &tree);
+        s7cp_tree_free(&tree);
+        if (tree_status != S7COMMPLUS_OK) return tree_status;
+    }
     while (s7cp_reader_left(&reader) > 0) {
         uint8_t tag = reader.data[reader.offset++];
         if (tag == S7CP_ELEMENT_ATTRIBUTE) {
@@ -300,45 +311,72 @@ void s7cp_encode_blob_pvalue(s7cp_buf *out, const uint8_t *data, size_t size) {
 }
 
 /* The value and error lists of a GetMultiVariables reply from `reader`. */
-static s7commplus_status parse_read_items(s7cp_reader *reader, size_t count, s7cp_read_result *results) {
+/* Read the value list and the error list. Item numbers outside 1..count, repeated or
+ * missing are reported in *numbering (ERR_PROTOCOL) only after both lists are read, as
+ * s7commplus-lean ReadReply checks a refusal before the numbering. */
+static s7commplus_status parse_read_items(s7cp_reader *reader, size_t count, s7cp_read_result *results,
+                                          size_t *error_count, s7commplus_status *numbering) {
+    *error_count = 0;
+    *numbering = S7COMMPLUS_OK;
     for (size_t index = 0; index < count; index++) {
         results[index].has_value = 0;
+        results[index].is_null = 0;
         results[index].error = 0;
         s7cp_buf_clear(&results[index].value);
     }
-    while (s7cp_reader_left(reader) > 0) {
+    s7cp_buf scratch;
+    s7cp_buf_init(&scratch);
+    s7commplus_status status = S7COMMPLUS_OK;
+    /* Both lists end with item number 0 (s7commplus-lean decodeValueList, decodeErrorList). */
+    for (;;) {
         uint32_t item;
-        S7CP_TRY(s7cp_read_vlq_u32(reader, &item));
-        if (item == 0) break;
-        if (item > count || results[item - 1].has_value) return S7COMMPLUS_ERR_PROTOCOL;
-        s7cp_read_result *result = &results[item - 1];
-        S7CP_TRY(s7cp_value_to_bytes(reader, &result->value, 0));
-        result->has_value = 1;
+        status = s7cp_read_vlq_u32(reader, &item);
+        if (status != S7COMMPLUS_OK || item == 0) break;
+        int fits = item <= count && !results[item - 1].has_value;
+        if (!fits) *numbering = S7COMMPLUS_ERR_PROTOCOL;
+        s7cp_buf *target = fits ? &results[item - 1].value : &scratch;
+        s7cp_buf_clear(target);
+        /* A scalar (flags 0x00 or 0x80), an array (0x10 or 0x90) or a sparse array (0x40), as
+         * s7commplus-lean Tree.decodeValue reads the values of a read reply. */
+        s7cp_value value;
+        status = s7cp_decode_value(reader, 0, &value);
+        if (status != S7COMMPLUS_OK) break;
+        s7cp_value_raw(&value, target);
+        if (fits) {
+            results[item - 1].has_value = 1;
+            results[item - 1].is_null = value.kind == S7CP_VALUE_SCALAR && value.datatype == S7COMMPLUS_DT_NULL;
+        }
     }
-    size_t error_count = 0;
-    while (s7cp_reader_left(reader) > 0) {
+    s7cp_buf_free(&scratch);
+    while (status == S7COMMPLUS_OK) {
         uint32_t item;
         uint64_t error;
-        S7CP_TRY(s7cp_read_vlq_u32(reader, &item));
-        if (item == 0) break;
-        S7CP_TRY(s7cp_read_vlq_u64(reader, &error));
-        if (item > count) return S7COMMPLUS_ERR_PROTOCOL;
+        status = s7cp_read_vlq_u32(reader, &item);
+        if (status != S7COMMPLUS_OK || item == 0) break;
+        status = s7cp_read_vlq_u64(reader, &error);
+        if (status != S7COMMPLUS_OK) break;
+        (*error_count)++;
+        if (item > count) {
+            *numbering = S7COMMPLUS_ERR_PROTOCOL;
+            continue;
+        }
         s7cp_read_result *result = &results[item - 1];
-        /* An empty value next to an error is how a PLC answers a missing DB (#130). */
-        if (result->error != 0 || (result->has_value && result->value.size > 0)) return S7COMMPLUS_ERR_PROTOCOL;
+        /* A NULL value next to an error is how a PLC answers a missing DB (#130). */
+        if (result->error != 0 || (result->has_value && !result->is_null)) *numbering = S7COMMPLUS_ERR_PROTOCOL;
         result->error = error != 0 ? error : 1;
         result->has_value = 0;
-        error_count++;
     }
+    if (status != S7COMMPLUS_OK) return status;
     for (size_t index = 0; index < count; index++) {
-        if (!results[index].has_value && results[index].error == 0) return S7COMMPLUS_ERR_PROTOCOL;
+        if (!results[index].has_value && results[index].error == 0) *numbering = S7COMMPLUS_ERR_PROTOCOL;
     }
-    return error_count > 0 ? S7COMMPLUS_ERR_PLC : S7COMMPLUS_OK;
+    return S7COMMPLUS_OK;
 }
 
 s7commplus_status s7cp_parse_read_reply(const uint8_t *payload, size_t size, size_t count, s7cp_read_result *results,
-                                        uint64_t *return_value) {
+                                        uint64_t *return_value, int *refused) {
     static const uint8_t scalar_suffix[6] = {0x00, 0x04, 0x00, 0x00, 0x00, 0x00};
+    *refused = 0;
     /* An S7-1200 answers a single BOOL or USINT as [value 00 | 00 04 00 00 00 00]. */
     if (count == 1 && size == 8 && memcmp(payload + 2, scalar_suffix, 6) == 0 && payload[1] == 0x00) {
         s7cp_buf_clear(&results[0].value);
@@ -350,16 +388,21 @@ s7commplus_status s7cp_parse_read_reply(const uint8_t *payload, size_t size, siz
     }
     s7cp_reader reader = s7cp_reader_make(payload, size);
     S7CP_TRY(s7cp_read_vlq_u64(&reader, return_value));
-    s7commplus_status status = parse_read_items(&reader, count, results);
-    if (*return_value == 0) return status;
-    if (status == S7COMMPLUS_ERR_PLC) return status; /* some items failed, the others carry values */
-    /* Refused as a whole. */
-    for (size_t index = 0; index < count; index++) {
-        results[index].has_value = 0;
-        results[index].error = *return_value;
-        s7cp_buf_clear(&results[index].value);
+    size_t error_count;
+    s7commplus_status numbering;
+    S7CP_TRY(parse_read_items(&reader, count, results, &error_count, &numbering));
+    if (*return_value != 0 && error_count == 0) {
+        /* Refused as a whole. */
+        *refused = 1;
+        for (size_t index = 0; index < count; index++) {
+            results[index].has_value = 0;
+            results[index].error = *return_value;
+            s7cp_buf_clear(&results[index].value);
+        }
+        return S7COMMPLUS_ERR_PLC;
     }
-    return S7COMMPLUS_ERR_PLC;
+    if (numbering != S7COMMPLUS_OK) return numbering;
+    return error_count > 0 ? S7COMMPLUS_ERR_PLC : S7COMMPLUS_OK;
 }
 
 /* ReturnValue code 19 (SERVICE_EXECUTED_WITH_PARTIAL_ERROR) with source 0 (bits 39..32),
@@ -369,33 +412,35 @@ static int is_partial_error(uint64_t return_value) {
 }
 
 s7commplus_status s7cp_parse_write_reply(const uint8_t *payload, size_t size, size_t count, uint64_t *errors,
-                                         uint64_t *return_value) {
+                                         uint64_t *return_value, int *refused) {
+    *refused = 0;
     s7cp_reader reader = s7cp_reader_make(payload, size);
     size_t error_count = 0;
     for (size_t index = 0; index < count; index++) errors[index] = 0;
     S7CP_TRY(s7cp_read_vlq_u64(&reader, return_value));
-    s7commplus_status status = S7COMMPLUS_OK;
-    while (s7cp_reader_left(&reader) > 0) {
+    s7commplus_status numbering = S7COMMPLUS_OK;
+    for (;;) { /* the error list ends with item number 0 */
         uint32_t item;
         uint64_t error;
-        status = s7cp_read_vlq_u32(&reader, &item);
-        if (status != S7COMMPLUS_OK || item == 0) break;
-        status = s7cp_read_vlq_u64(&reader, &error);
-        if (status != S7COMMPLUS_OK) break;
+        S7CP_TRY(s7cp_read_vlq_u32(&reader, &item));
+        if (item == 0) break;
+        S7CP_TRY(s7cp_read_vlq_u64(&reader, &error));
+        error_count++;
         if (item > count || errors[item - 1] != 0) {
-            status = S7COMMPLUS_ERR_PROTOCOL;
-            break;
+            numbering = S7COMMPLUS_ERR_PROTOCOL;
+            continue;
         }
         errors[item - 1] = error != 0 ? error : 1;
-        error_count++;
     }
-    if (*return_value == 0) {
-        if (status != S7COMMPLUS_OK) return status;
-        return error_count > 0 ? S7COMMPLUS_ERR_PLC : S7COMMPLUS_OK;
+    /* Per item when the request succeeded, or partly with errors listed; else refused as a
+     * whole (s7commplus-lean WriteReply.perItem), decided before the item numbers are checked. */
+    if (*return_value != 0 && !(is_partial_error(*return_value) && error_count > 0)) {
+        *refused = 1;
+        for (size_t index = 0; index < count; index++) errors[index] = *return_value;
+        return S7COMMPLUS_ERR_PLC;
     }
-    if (is_partial_error(*return_value) && status == S7COMMPLUS_OK && error_count > 0) return S7COMMPLUS_ERR_PLC;
-    for (size_t index = 0; index < count; index++) errors[index] = *return_value;
-    return S7COMMPLUS_ERR_PLC;
+    if (numbering != S7COMMPLUS_OK) return numbering;
+    return error_count > 0 ? S7COMMPLUS_ERR_PLC : S7COMMPLUS_OK;
 }
 
 void s7cp_encode_get_var_substreamed(s7cp_buf *out, uint32_t object_id, uint32_t address) {

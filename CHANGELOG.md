@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- The decoder oracles check 28 of the 44 kinds of the s7commplus-lean conformance corpus
+  (was 12). Fixes for what the new kinds found, each now as strict as s7commplus-lean:
+  - A GetMultiVariables or SetMultiVariables reply must end its value and error lists with
+    item 0; a reply cut short was read as complete.
+  - A read or write reply with a non-zero return value is decided refused before its item
+    numbers are checked, and read reply values are read as s7commplus-lean does (flags 0x00,
+    0x80, 0x10, 0x90 or 0x40); a NULL value next to an error is the only value an error may
+    have.
+  - A CreateObject reply whose objects are not a well-formed tree is refused.
+  - A GetVarSubStreamed reply may carry any scalar after the zero marker.
+  - Device strings are trimmed of 0x1c to 0x1f too, as Python's `str.strip` does.
+  - A PLCSIM legitimation password may contain NUL bytes.
+
 ## 0.1.0 (2026-12-15)
 
 The first release.

@@ -105,12 +105,9 @@ s7commplus_status s7cp_parse_variable_reply(const uint8_t *payload, size_t size,
     size_t offset;
     S7CP_TRY(s7commplus_vlq_decode_u64(payload, size, return_value, &offset));
     if (*return_value != 0) return S7COMMPLUS_ERR_PLC;
-    /* The PValue follows the ReturnValue directly or after a zero byte. */
-    if (!(offset + 2 <= size && reply_type(payload[offset], payload[offset + 1])) && offset < size &&
-        payload[offset] == 0x00) {
-        offset++;
-    }
-    if (offset + 2 > size || !reply_type(payload[offset], payload[offset + 1])) return S7COMMPLUS_ERR_PROTOCOL;
+    /* The PValue follows the ReturnValue directly or after a zero byte: a zero that does not
+     * start a BLOB, WSTRING or TIMESTAMP header is skipped (s7commplus-lean valueStart). */
+    if (offset + 2 <= size && !reply_type(payload[offset], payload[offset + 1]) && payload[offset] == 0x00) offset++;
     size_t consumed;
     S7CP_TRY(s7commplus_pvalue_decode(payload + offset, size - offset, value, &consumed));
     return S7COMMPLUS_OK;
@@ -175,8 +172,9 @@ s7commplus_status s7cp_parse_im_record(uint32_t address, const uint8_t *record, 
 
 #include "devices_table.h"
 
+/* Python's str.strip whitespace in ASCII, 0x1c to 0x1f included. */
 static int is_space(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || (c >= 0x1c && c <= 0x1f);
 }
 
 /* The text in [start, end) without surrounding white space. */

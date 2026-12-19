@@ -12,6 +12,10 @@
 #include "s7commplus/typeinfo.hpp"
 #include "s7commplus/vlq.hpp"
 
+extern "C" {
+#include "oracle_kinds.h"
+}
+
 namespace {
 
 std::optional<std::vector<std::uint8_t>> parse_hex(const std::string& text) {
@@ -153,7 +157,19 @@ std::string answer(const std::string& line) {
         }
     } catch (const s7commplus::DecodeError&) {
     }
-    return "err";
+    // The kinds the C++ wrapper has no API for are answered by the C library, as the C
+    // oracle answers them.
+    s7cp_buf result;
+    s7cp_buf_init(&result);
+    std::size_t consumed = 0;
+    int handled = s7cp_oracle_kind(kind.c_str(), data.data(), data.size(), &result, &consumed);
+    std::string answer = "err";
+    if (handled == 1 && !result.failed) {
+        answer = "ok " + std::string(reinterpret_cast<const char*>(result.data), result.size) + ' ' +
+                 std::to_string(consumed);
+    }
+    s7cp_buf_free(&result);
+    return answer;
 }
 
 }  // namespace

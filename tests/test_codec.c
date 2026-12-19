@@ -170,17 +170,18 @@ static void test_read_reply(void) {
     uint8_t payload[256];
     s7cp_read_result results[2];
     uint64_t return_value;
+    int refused;
     for (int index = 0; index < 2; index++) s7cp_buf_init(&results[index].value);
 
     /* Return value 0, item 1: BLOB 0102, item 2: BLOB aabbcc, no errors. */
     size_t size = from_hex("00010014000201020200140003aabbcc0000", payload);
-    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value) == S7COMMPLUS_OK);
+    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value, &refused) == S7COMMPLUS_OK);
     CHECK(results[0].has_value && results[0].value.size == 2 && results[0].value.data[1] == 0x02);
     CHECK(results[1].has_value && results[1].value.size == 3 && results[1].value.data[2] == 0xcc);
 
     /* Item 2 failed; the first is still read. */
     size = from_hex("0001001400020102000281050000", payload);
-    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value) == S7COMMPLUS_ERR_PLC);
+    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value, &refused) == S7COMMPLUS_ERR_PLC);
     CHECK(results[0].has_value && results[1].error == 0x85);
 
     /* Every truncation of a valid reply is refused or leaves items unanswered, never read past. */
@@ -188,21 +189,25 @@ static void test_read_reply(void) {
     for (size_t cut = 0; cut < size - 2; cut++) {
         uint8_t *copy = malloc(cut ? cut : 1);
         memcpy(copy, payload, cut);
-        s7commplus_status status = s7cp_parse_read_reply(copy, cut, 2, results, &return_value);
+        s7commplus_status status = s7cp_parse_read_reply(copy, cut, 2, results, &return_value, &refused);
         CHECK(status != S7COMMPLUS_OK);
         free(copy);
     }
 
     /* An item number out of range, or one item twice, is a protocol error. */
     size = from_hex("000300140001010000", payload);
-    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value) == S7COMMPLUS_ERR_PROTOCOL);
+    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value, &refused) == S7COMMPLUS_ERR_PROTOCOL);
     size = from_hex("00010014000101010014000102020014000103" "00" "00", payload);
-    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value) == S7COMMPLUS_ERR_PROTOCOL);
+    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value, &refused) == S7COMMPLUS_ERR_PROTOCOL);
 
     /* A refusal as a whole gives every item the return value. */
     size = from_hex("8180808080808080800000", payload);
-    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value) == S7COMMPLUS_ERR_PLC);
-    CHECK(results[0].error == return_value && results[1].error == return_value && return_value != 0);
+    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value, &refused) == S7COMMPLUS_ERR_PLC);
+    CHECK(results[0].error == return_value && results[1].error == return_value && return_value != 0 && refused);
+
+    /* A refusal is decided before the item numbers are (s7commplus-lean ReadReply.refused). */
+    size = from_hex("81000300140001010000", payload);
+    CHECK(s7cp_parse_read_reply(payload, size, 2, results, &return_value, &refused) == S7COMMPLUS_ERR_PLC && refused);
 
     for (int index = 0; index < 2; index++) s7cp_buf_free(&results[index].value);
 }
@@ -210,15 +215,16 @@ static void test_read_reply(void) {
 static void test_write_reply(void) {
     uint8_t payload[64];
     uint64_t errors[2], return_value;
+    int refused;
     size_t size = from_hex("0000", payload);
-    CHECK(s7cp_parse_write_reply(payload, size, 2, errors, &return_value) == S7COMMPLUS_OK);
+    CHECK(s7cp_parse_write_reply(payload, size, 2, errors, &return_value, &refused) == S7COMMPLUS_OK);
     CHECK(errors[0] == 0 && errors[1] == 0);
     size = from_hex("00028104" "00", payload);
-    CHECK(s7cp_parse_write_reply(payload, size, 2, errors, &return_value) == S7COMMPLUS_ERR_PLC);
+    CHECK(s7cp_parse_write_reply(payload, size, 2, errors, &return_value, &refused) == S7COMMPLUS_ERR_PLC);
     CHECK(errors[0] == 0 && errors[1] == 0x84);
     size = from_hex("0003810400", payload);
-    CHECK(s7cp_parse_write_reply(payload, size, 2, errors, &return_value) == S7COMMPLUS_ERR_PROTOCOL);
-    CHECK(s7cp_parse_write_reply(payload, 0, 2, errors, &return_value) == S7COMMPLUS_ERR_TRUNCATED);
+    CHECK(s7cp_parse_write_reply(payload, size, 2, errors, &return_value, &refused) == S7COMMPLUS_ERR_PROTOCOL);
+    CHECK(s7cp_parse_write_reply(payload, 0, 2, errors, &return_value, &refused) == S7COMMPLUS_ERR_TRUNCATED);
 }
 
 static void test_create_object_reply(void) {
@@ -226,21 +232,22 @@ static void test_create_object_reply(void) {
     s7cp_create_object_reply reply;
     /* Return value 0, two object ids, then an object with the ServerSessionVersion (a UDINT),
      * a fingerprint and a 4-byte challenge. */
-    size_t size = from_hex("00028780808001878080800200"
+    size_t size = from_hex("000287808080018780808002"
                            "a1000000d3821f0000"
                            "a38232000401"
                            "a38169001513" "30313a31413733303831463039364234324244"
-                           "a3822f001402" "0a0b0c0d" /* not an array: skipped */
-                           "a3822f001002" "04" "0a0b0c0d"
+                           "a3822f00040a" /* not an array: skipped */
+                           "a3822f1002" "04" "0a0b0c0d"
                            "a2",
                            body);
     CHECK(s7cp_parse_create_object_reply(body, size, &reply) == S7COMMPLUS_OK);
     CHECK(reply.session_id == 0x70000001u && reply.subscription_container_id == 0x70000002u);
     CHECK(reply.session_version != NULL && reply.session_version_size == 3);
     CHECK(strcmp(reply.public_key_fingerprint, "01:1A73081F096B42BD") == 0);
+    CHECK(reply.challenge != NULL && reply.challenge_size == 4 && reply.challenge[3] == 0x0d);
     CHECK(!reply.has_role && !reply.has_roles);
     /* ServerSession.Role (299) and Roles (305) as UDInts; 304 (SessionResponse) is no role. */
-    size = from_hex("00028780808001878080800200"
+    size = from_hex("000287808080018780808002"
                     "a1000000d3821f0000"
                     "a38230000407"
                     "a3822b00048280808001"
@@ -249,6 +256,9 @@ static void test_create_object_reply(void) {
                     body);
     CHECK(s7cp_parse_create_object_reply(body, size, &reply) == S7COMMPLUS_OK);
     CHECK(reply.has_role && reply.role == 0x20000001u && reply.has_roles && reply.roles == 2);
+    /* The objects must form a tree: a truncated attribute is refused (s7commplus-lean). */
+    size = from_hex("000287808080018780808002" "a1000000d3821f0000" "a382320015", body);
+    CHECK(s7cp_parse_create_object_reply(body, size, &reply) != S7COMMPLUS_OK);
     /* No object ids: the PLC created no session. */
     size = from_hex("00" "00", body);
     CHECK(s7cp_parse_create_object_reply(body, size, &reply) == S7COMMPLUS_ERR_PLC);
