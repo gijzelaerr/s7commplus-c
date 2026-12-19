@@ -90,5 +90,14 @@ void s7cp_tree_init(s7cp_tree *tree);
 void s7cp_tree_free(s7cp_tree *tree);
 /* Decode one object tree, from its 0xA1 until it closes, appending its items. */
 s7commplus_status s7cp_decode_tree(s7cp_reader *reader, int lenient, s7cp_tree *tree);
+/* Decode the object trees that follow back to back (each starting with 0xA1). */
+s7commplus_status s7cp_decode_trees(s7cp_reader *reader, int lenient, s7cp_tree *tree);
+/* An EXPLORE reply as a controller sends it: a zero return value (else S7COMMPLUS_ERR_PLC),
+ * the ExploreId, the IntegrityId when `integrity_id`, the object trees (strict) and only
+ * zero bytes, or a VLQ and zero bytes, after them (s7commplus-lean exploreItems). */
+s7commplus_status s7cp_decode_explore_reply(const uint8_t *payload, size_t size, int integrity_id, s7cp_tree *tree);
+/* Whether an EXPLORE reply has that form, with or without an IntegrityId, or is the return
+ * value and object trees alone (s7commplus-lean exploreItems without a header). */
+s7commplus_status s7cp_check_explore_reply(const uint8_t *payload, size_t size);
 
 #endif

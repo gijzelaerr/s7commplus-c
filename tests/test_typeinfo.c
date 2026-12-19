@@ -114,6 +114,35 @@ static void test_cycle(void) {
     CHECK(s7commplus_build_variables(reply, size, &root, 1, &variables, &count) == S7COMMPLUS_ERR_TOO_LONG);
 }
 
+/* Bool bits (s7commplus #310): a top-level member (POffsetInfoType 8) takes both bits from
+ * the BitoffsetinfoFlags; another member keeps the AttributeFlags bit when optimized. */
+static void test_bool_bits(void) {
+    uint8_t reply[128];
+    size_t size = from_hex("00"
+                           "a1000000008416" "0000"
+                           "a192000001" "000000"
+                           "ab"
+                           "002c" "00000000"
+                           "09000000" "00000000" "01" "8ac1" "3b" "00000000"          /* top level */
+                           "0a000000" "00000000" "01" "9ac1" "3b" "000000000000000000000000" /* kind 9 */
+                           "0000"
+                           "ac" "0006" "01" "61" "00" "01" "62" "00" "0000"
+                           "a2a2",
+                           reply);
+    s7commplus_type_root root = {"DB1", 0x8a0e0001u, 0x92000001u};
+    s7commplus_variable *variables;
+    size_t count;
+    CHECK(s7commplus_build_variables(reply, size, &root, 1, &variables, &count) == S7COMMPLUS_OK);
+    CHECK(count == 2);
+    if (count == 2) {
+        CHECK(strcmp(variables[0].name, "DB1.a") == 0);
+        CHECK(variables[0].opt_bitoffset == 3 && variables[0].nonopt_bitoffset == 3);
+        CHECK(strcmp(variables[1].name, "DB1.b") == 0);
+        CHECK(variables[1].opt_bitoffset == 1 && variables[1].nonopt_bitoffset == 3);
+    }
+    s7commplus_variables_free(variables, count);
+}
+
 static void test_program_objects(void) {
     uint8_t reply[128];
     /* PLCProgram holding DB1 ("DB1" in one byte per character, block number UINT 1) and
@@ -136,6 +165,32 @@ static void test_program_objects(void) {
         CHECK(objects[0].has_block_number && objects[0].block_number == 1);
         CHECK(strcmp(objects[1].name, "\xc3\xa9\xc3\xa9") == 0 && !objects[1].has_block_number);
         CHECK(objects[2].rid == 3 && objects[2].name[0] == '\0');
+    }
+    s7commplus_program_objects_free(objects, count);
+}
+
+/* Names in UTF-8 (issue #325 of the Python reference) or Latin-1, and the language,
+ * know-how and unlinked attributes. */
+static void test_program_object_attributes(void) {
+    uint8_t reply[128];
+    size_t size = from_hex("00"
+                           "a1" "8a0e0001" "940e" "0000"
+                           "a3" "8169" "0015" "03" "41c3a9"        /* name: UTF-8 "A\u00e9" */
+                           "a3" "935b" "0002" "05"                 /* language: USInt 5 */
+                           "a3" "935c" "000b" "0001"               /* know-how: Word 1 */
+                           "a3" "935f" "0001" "01" "a2"            /* unlinked: Bool true */
+                           "a1" "8a0e0002" "940e" "0000"
+                           "a3" "8169" "0015" "02" "41e9"          /* name: Latin-1 "A\u00e9" */
+                           "a3" "935c" "000b" "0000" "a2",         /* know-how: Word 0 */
+                           reply);
+    s7commplus_program_object *objects;
+    size_t count;
+    CHECK(s7cp_parse_program_objects(reply, size, &objects, &count) == S7COMMPLUS_OK && count == 2);
+    if (count == 2) {
+        CHECK(strcmp(objects[0].name, "A\xc3\xa9") == 0 && objects[0].has_language && objects[0].language == 5 &&
+              objects[0].knowhow_protected && objects[0].unlinked);
+        CHECK(strcmp(objects[1].name, "A\xc3\xa9") == 0 && !objects[1].has_language && !objects[1].knowhow_protected &&
+              !objects[1].unlinked);
     }
     s7commplus_program_objects_free(objects, count);
 }
@@ -209,7 +264,9 @@ int main(void) {
     test_captured();
     test_modification_times();
     test_cycle();
+    test_bool_bits();
     test_program_objects();
+    test_program_object_attributes();
     if (failures != 0) {
         fprintf(stderr, "%d failures\n", failures);
         return 1;

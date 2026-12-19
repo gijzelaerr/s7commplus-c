@@ -29,6 +29,10 @@ void s7cp_alarm_list_free(s7commplus_alarm *alarms, size_t count);
  * whole: `ID:TICK:SEQUENCE:TIMESTAMP:COUNTER:ALARMS`. */
 s7commplus_status s7cp_alarm_oracle_text(const uint8_t *data, size_t size, s7cp_buf *out);
 
+/* The oracle's `alarmrecords` answer for the objects at the start of `data` (DecodeMain.lean
+ * alarmRecordText); `consumed` is the offset after them. */
+s7commplus_status s7cp_alarm_records_oracle_text(const uint8_t *data, size_t size, s7cp_buf *out, size_t *consumed);
+
 /* Fill an alarm text's "@N%fmt@" placeholders from the associated values as the Python
  * reference's _interpolate_associated_values does; `text` is UTF-8. */
 void s7cp_interpolate_alarm_text(s7cp_buf *out, const char *text, size_t size, const s7commplus_alarm_value *values,

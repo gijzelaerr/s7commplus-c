@@ -5,6 +5,7 @@
 
 #include "codec.h"
 #include "s7commplus/typeinfo.h"
+#include "s7commplus/vlq.h"
 
 /* The element size of a fixed-size array datatype, or 0 (Tree.lean arrayElementSize). */
 static size_t array_element_size(uint8_t datatype) {
@@ -344,4 +345,64 @@ s7commplus_status s7cp_decode_tree(s7cp_reader *reader, int lenient, s7cp_tree *
     }
     *reader = probe;
     return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7cp_decode_trees(s7cp_reader *reader, int lenient, s7cp_tree *tree) {
+    while (s7cp_reader_left(reader) > 0 && reader->data[reader->offset] == 0xa1) {
+        S7CP_TRY(s7cp_decode_tree(reader, lenient, tree));
+    }
+    return S7COMMPLUS_OK;
+}
+
+static int all_zero(const uint8_t *data, size_t size) {
+    for (size_t i = 0; i < size; i++) {
+        if (data[i] != 0) return 0;
+    }
+    return 1;
+}
+
+s7commplus_status s7cp_decode_explore_reply(const uint8_t *payload, size_t size, int integrity_id, s7cp_tree *tree) {
+    s7cp_reader reader = s7cp_reader_make(payload, size);
+    uint64_t return_value;
+    uint32_t explore_id, integrity;
+    S7CP_TRY(s7cp_read_vlq_u64(&reader, &return_value));
+    if (return_value != 0) return S7COMMPLUS_ERR_PLC;
+    S7CP_TRY(s7cp_read_u32(&reader, &explore_id));
+    if (integrity_id) S7CP_TRY(s7cp_read_vlq_u32(&reader, &integrity));
+    S7CP_TRY(s7cp_decode_trees(&reader, 0, tree));
+    /* A controller ends its objects with zero bytes, or an IntegrityId and zero bytes; any
+     * other bytes after them, such as the rest of an object a damaged byte closed early,
+     * are refused (s7commplus-lean exploreItems). */
+    const uint8_t *rest = reader.data + reader.offset;
+    size_t left = s7cp_reader_left(&reader);
+    if (all_zero(rest, left)) return S7COMMPLUS_OK;
+    uint32_t trailer;
+    size_t consumed;
+    if (s7commplus_vlq_decode_u32(rest, left, &trailer, &consumed) == S7COMMPLUS_OK && all_zero(rest + consumed, left - consumed)) {
+        return S7COMMPLUS_OK;
+    }
+    return S7COMMPLUS_ERR_PROTOCOL;
+}
+
+s7commplus_status s7cp_check_explore_reply(const uint8_t *payload, size_t size) {
+    s7cp_reader reader = s7cp_reader_make(payload, size);
+    uint64_t return_value;
+    S7CP_TRY(s7cp_read_vlq_u64(&reader, &return_value));
+    if (return_value != 0) return S7COMMPLUS_ERR_PLC;
+    s7commplus_status status;
+    s7cp_tree tree;
+    if (s7cp_reader_left(&reader) > 0 && reader.data[reader.offset] == 0xa1) {
+        /* No ExploreId, as the emulator answers: the objects follow the return value. */
+        s7cp_tree_init(&tree);
+        status = s7cp_decode_trees(&reader, 0, &tree);
+        s7cp_tree_free(&tree);
+        return status;
+    }
+    for (int integrity_id = 1; integrity_id >= 0; integrity_id--) {
+        s7cp_tree_init(&tree);
+        status = s7cp_decode_explore_reply(payload, size, integrity_id, &tree);
+        s7cp_tree_free(&tree);
+        if (status == S7COMMPLUS_OK || status == S7COMMPLUS_ERR_NO_MEMORY) break;
+    }
+    return status;
 }

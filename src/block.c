@@ -13,6 +13,7 @@
 #include "typeinfo_internal.h"
 #include "pyobject.h"
 #include "xml.h"
+#include "block_internal.h"
 
 #define ID_OBJECT_VARIABLE_TYPE_NAME 233u
 #define ID_BLOCK_BLOCK_NUMBER 2521u
@@ -99,6 +100,7 @@ static void free_texts(s7commplus_block_text *texts, size_t count) {
     for (size_t i = 0; i < count; i++) {
         free(texts[i].language);
         free(texts[i].text);
+        free(texts[i].raw);
     }
     free(texts);
 }
@@ -293,9 +295,19 @@ static s7commplus_status texts(const uint8_t *data, size_t size, const found *f,
         }
         size_t index = 0;
         while (index < used && strcmp(list[index].language, tag) != 0) index++;
+        uint8_t *raw = malloc(element.size);
+        if (raw == NULL) {
+            free(value);
+            status = S7COMMPLUS_ERR_NO_MEMORY;
+            break;
+        }
+        memcpy(raw, element.data, element.size);
         if (index < used) {
             free(list[index].text);
+            free(list[index].raw);
             list[index].text = value;
+            list[index].raw = raw;
+            list[index].raw_size = element.size;
             continue;
         }
         if (used == capacity) {
@@ -303,12 +315,16 @@ static s7commplus_status texts(const uint8_t *data, size_t size, const found *f,
             s7commplus_block_text *bigger = realloc(list, grown * sizeof *bigger);
             if (bigger == NULL) {
                 free(value);
+                free(raw);
                 status = S7COMMPLUS_ERR_NO_MEMORY;
                 break;
             }
             list = bigger, capacity = grown;
         }
         list[used].text = value;
+        list[used].lcid = key - 1;
+        list[used].raw = raw;
+        list[used].raw_size = element.size;
         list[used].language = copy_string(tag);
         used++;
         if (list[used - 1].language == NULL) {
@@ -408,6 +424,37 @@ static int copy_attr(const s7cp_xml_node *node, const char *name, char **out) {
     return *out != NULL;
 }
 
+/* The IdentES fields of the properties: the header's and, for a data block, its kind. */
+static s7commplus_status ident_details(const s7cp_xml_node *document, s7commplus_block_properties *p) {
+    s7commplus_status status = S7COMMPLUS_OK;
+    {
+        const s7cp_xml_node *header = document != NULL ? s7cp_xml_find(document, "HeaderData") : NULL;
+        if (!copy_attr(header, "Author", &p->author) || !copy_attr(header, "Family", &p->family) ||
+            !copy_attr(header, "Name", &p->user_defined_id) || !copy_attr(header, "Version", &p->version)) {
+            status = S7COMMPLUS_ERR_NO_MEMORY;
+        }
+    }
+    if (status == S7COMMPLUS_OK && p->block_type != NULL && strcmp(p->block_type, "DB") == 0) {
+        const s7cp_xml_node *datablock = document != NULL ? s7cp_xml_find(document, "DatablockType") : NULL;
+        if (!copy_attr(datablock, "type", &p->datablock_type)) status = S7COMMPLUS_ERR_NO_MEMORY;
+        p->db_kind = datablock_kind(datablock, p->has_type_info_rid, p->type_info_rid, p->has_number, p->number);
+        if (status == S7COMMPLUS_OK &&
+            (p->db_kind == S7COMMPLUS_DB_KIND_INSTANCE || p->db_kind == S7COMMPLUS_DB_KIND_UDT)) {
+            if (!copy_attr(datablock, "ofname", &p->db_type_name)) status = S7COMMPLUS_ERR_NO_MEMORY;
+            p->has_db_type_number = parse_int(s7cp_xml_attr_value(datablock, "ofnumber"), &p->db_type_number);
+        }
+    }
+    return status;
+}
+
+s7commplus_status s7cp_block_ident_details(const char *xml, size_t size, s7commplus_block_properties *p) {
+    s7cp_xml_node *document = NULL;
+    if (xml != NULL && size > 0 && s7cp_xml_parse(xml, size, &document) != S7COMMPLUS_OK) document = NULL;
+    s7commplus_status status = ident_details(document, p);
+    s7cp_xml_free(document);
+    return status;
+}
+
 s7commplus_status s7commplus_parse_block_properties(const uint8_t *reply, size_t size, uint32_t relation_id,
                                                     s7commplus_block_properties *p) {
     if (p == NULL || (reply == NULL && size > 0)) return S7COMMPLUS_ERR_ARGUMENT;
@@ -436,15 +483,10 @@ s7commplus_status s7commplus_parse_block_properties(const uint8_t *reply, size_t
     }
     static const uint8_t WSTRING[] = {S7COMMPLUS_DT_WSTRING};
     if (scalar_value(reply, size, FOUND(ID_OBJECT_VARIABLE_TYPE_NAME), WSTRING, 1, &scratch)) {
-        /* as the program-object list reads it: a NUL byte means UTF-16 */
+        /* codec.decode_object_name: UTF-16 with a NUL byte, else UTF-8, else Latin-1 */
         s7cp_buf text;
         s7cp_buf_init(&text);
-        if (scratch.size > 0 && memchr(scratch.data, 0, scratch.size) != NULL) {
-            s7cp_utf8_from_utf16be(&text, scratch.data, scratch.size);
-        } else {
-            s7cp_utf8_lossy(&text, scratch.data, scratch.size);
-        }
-        while (text.size > 0 && text.data[text.size - 1] == 0) text.size--;
+        s7cp_object_name(&text, scratch.data, scratch.size);
         p->name = text.failed ? NULL : take(&text);
         s7cp_buf_free(&text);
         if (p->name == NULL) status = S7COMMPLUS_ERR_NO_MEMORY;
@@ -458,23 +500,7 @@ s7commplus_status s7commplus_parse_block_properties(const uint8_t *reply, size_t
     }
     s7cp_xml_node *document = NULL;
     if (status == S7COMMPLUS_OK) status = ident_es(reply, size, FOUND(ID_BLOCK_IDENT_ES), &document);
-    if (status == S7COMMPLUS_OK) {
-        const s7cp_xml_node *header = document != NULL ? s7cp_xml_find(document, "HeaderData") : NULL;
-        if (!copy_attr(header, "Author", &p->author) || !copy_attr(header, "Family", &p->family) ||
-            !copy_attr(header, "Name", &p->user_defined_id) || !copy_attr(header, "Version", &p->version)) {
-            status = S7COMMPLUS_ERR_NO_MEMORY;
-        }
-    }
-    if (status == S7COMMPLUS_OK && p->block_type != NULL && strcmp(p->block_type, "DB") == 0) {
-        const s7cp_xml_node *datablock = document != NULL ? s7cp_xml_find(document, "DatablockType") : NULL;
-        if (!copy_attr(datablock, "type", &p->datablock_type)) status = S7COMMPLUS_ERR_NO_MEMORY;
-        p->db_kind = datablock_kind(datablock, p->has_type_info_rid, p->type_info_rid, p->has_number, p->number);
-        if (status == S7COMMPLUS_OK &&
-            (p->db_kind == S7COMMPLUS_DB_KIND_INSTANCE || p->db_kind == S7COMMPLUS_DB_KIND_UDT)) {
-            if (!copy_attr(datablock, "ofname", &p->db_type_name)) status = S7COMMPLUS_ERR_NO_MEMORY;
-            p->has_db_type_number = parse_int(s7cp_xml_attr_value(datablock, "ofnumber"), &p->db_type_number);
-        }
-    }
+    if (status == S7COMMPLUS_OK) status = ident_details(document, p);
 #undef FOUND
     s7cp_xml_free(document);
     s7cp_buf_free(&scratch);

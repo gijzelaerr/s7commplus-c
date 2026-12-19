@@ -9,11 +9,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/blob_internal.h"
+#include "../src/block_internal.h"
 #include "../src/codec.h"
+#include "../src/comments_internal.h"
 #include "../src/device.h"
 #include "../src/inflate.h"
+#include "../src/notification_internal.h"
 #include "../src/keyed.h"
 #include "../src/session_key.h"
+#include "../src/tree.h"
+#include "../src/xml.h"
+#include "../src/typeinfo_internal.h"
+#include "s7commplus/block.h"
+#include "s7commplus/client.h"
 #include "s7commplus/blob.h"
 #include "s7commplus/legitimation.h"
 #include "s7commplus/pvalue.h"
@@ -35,6 +44,8 @@ static void put_hex(s7cp_buf *out, const uint8_t *data, size_t size) {
         s7cp_buf_append(out, pair, 2);
     }
 }
+
+static void put_str_hex(s7cp_buf *out, const char *text) { put_hex(out, (const uint8_t *)text, strlen(text)); }
 
 static void put_text_hex(s7cp_buf *out, const char *text) {
     if (text == NULL || *text == '\0') s7cp_buf_append(out, "-", 1);
@@ -289,6 +300,485 @@ static int plcsim_kind(const char *kind, const uint8_t *data, size_t size, s7cp_
     return 1;
 }
 
+
+static int has_object(const s7cp_tree *tree, uint32_t relation_id) {
+    for (size_t i = 0; i < tree->count; i++) {
+        if (tree->items[i].kind == S7CP_ITEM_OBJECT_START && tree->items[i].id == relation_id) return 1;
+    }
+    return 0;
+}
+
+static int cpu_state(const uint8_t *data, size_t size, s7cp_buf *out) {
+    s7cp_tree tree;
+    s7cp_tree_init(&tree);
+    int ok = s7cp_decode_explore_reply(data, size, 1, &tree) == S7COMMPLUS_OK && has_object(&tree, S7CP_ID_CPU_EXEC_UNIT_RID);
+    s7cp_tree_free(&tree);
+    if (!ok) return 0;
+    s7commplus_cpu_state state = s7cp_parse_cpu_state(data, size);
+    put(out, "%s", state == S7COMMPLUS_CPU_RUN ? "RUN" : state == S7COMMPLUS_CPU_STOP ? "STOP" : "UNKNOWN");
+    return 1;
+}
+
+static void put_texts(s7cp_buf *out, const s7commplus_block_text *texts, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        if (i) put(out, ",");
+        put(out, "%" PRIu32 "=", texts[i].lcid);
+        put_hex(out, texts[i].raw, texts[i].raw_size);
+    }
+}
+
+static void put_optional(s7cp_buf *out, int has, uint64_t value) {
+    if (has) put(out, "/%" PRIu64, value);
+    else put(out, "/-");
+}
+
+static int block_properties(const uint8_t *data, size_t size, s7cp_buf *out) {
+    if (size < 4) return 0;
+    uint32_t rid = (uint32_t)data[0] << 24 | (uint32_t)data[1] << 16 | (uint32_t)data[2] << 8 | data[3];
+    s7cp_tree tree;
+    s7cp_tree_init(&tree);
+    s7commplus_status status = s7cp_decode_explore_reply(data + 4, size - 4, 1, &tree);
+    s7cp_tree_free(&tree);
+    if (status != S7COMMPLUS_OK) return 0;
+    s7commplus_block_properties p;
+    if (s7commplus_parse_block_properties(data + 4, size - 4, rid, &p) != S7COMMPLUS_OK) return 0;
+    put(out, "%s/", p.block_type != NULL ? p.block_type : "-");
+    if (p.name != NULL) put_hex(out, (const uint8_t *)p.name, strlen(p.name));
+    else put(out, "-");
+    put_optional(out, p.has_number, p.number);
+    put_optional(out, p.has_language, p.language);
+    put_optional(out, p.has_load_memory, p.load_memory);
+    put_optional(out, p.has_work_memory, p.work_memory);
+    put_optional(out, p.has_block_modified, p.block_modified_ns);
+    put_optional(out, p.has_interface_modified, p.interface_modified_ns);
+    put_optional(out, p.has_data_modified, p.data_modified_ns);
+    put_optional(out, p.has_last_loaded, p.last_loaded_ns);
+    put(out, "/");
+    put_texts(out, p.titles, p.title_count);
+    put(out, "/");
+    put_texts(out, p.comments, p.comment_count);
+    put_optional(out, p.has_type_info_rid, p.type_info_rid);
+    /* The data block kind comes from the IdentES document, which the reply does not carry. */
+    put(out, "/%s", p.block_type != NULL && strcmp(p.block_type, "DB") == 0 ? "?" : "-");
+    s7commplus_block_properties_free(&p);
+    return 1;
+}
+
+static int incoming(const uint8_t *data, size_t size, s7cp_buf *out) {
+    if (size < 2) return 0;
+    uint16_t expected = s7cp_get_u16(data);
+    const uint8_t *frame = data + 2;
+    size_t frame_size = size - 2;
+    if (frame_size < 4 || frame[0] != S7CP_PROTOCOL_ID) return 0;
+    size_t length = s7cp_get_u16(frame + 2);
+    size_t end = 4 + length < frame_size ? 4 + length : frame_size;
+    const uint8_t *message = frame + 4;
+    size_t message_size = end - 4;
+    if (frame[1] == S7CP_SYSTEM_EVENT) {
+        int64_t return_value;
+        if (s7cp_check_system_event(message, message_size, &return_value) != S7COMMPLUS_OK) return 0;
+        put(out, "skip");
+        return 1;
+    }
+    if (frame[1] == S7CP_V3) {
+        size_t envelope;
+        if (s7cp_v3_envelope_size(message, message_size, &envelope) != S7COMMPLUS_OK) return 0;
+        message += envelope;
+        message_size -= envelope;
+    }
+    switch (s7cp_sort_incoming(message, message_size, expected)) {
+    case S7CP_INCOMING_REPLY: put(out, "reply"); return 1;
+    case S7CP_INCOMING_STALE: put(out, "stale"); return 1;
+    case S7CP_INCOMING_NOTIFICATION:
+        put(out, "note:");
+        put_hex(out, message, message_size);
+        return 1;
+    default: return 0;
+    }
+}
+
+static int reassemble(const uint8_t *data, size_t size, s7cp_buf *out) {
+    uint8_t version = 0;
+    s7cp_buf message;
+    if (s7cp_reassemble_message(data, size, &version, &message) != S7COMMPLUS_OK) {
+        s7cp_buf_free(&message);
+        return 0;
+    }
+    put(out, "%u:", version);
+    put_hex(out, message.data, message.size);
+    s7cp_buf_free(&message);
+    return 1;
+}
+
+static int reference_list(const uint8_t *data, size_t size, s7cp_buf *out, size_t *consumed) {
+    uint8_t counter;
+    uint32_t *values;
+    s7cp_reference_item *items;
+    size_t count;
+    if (s7cp_decode_reference_list(data, size, &counter, &values, &items, &count, consumed) != S7COMMPLUS_OK) return 0;
+    int ok = *consumed == size;
+    if (ok) {
+        put(out, "%u|", counter);
+        for (size_t index = 0; index < count; index++) {
+            put(out, "%s%" PRIu32 "/%" PRIu32 "/", index ? "," : "", items[index].reference, items[index].area);
+            for (size_t lid = 0; lid < items[index].lid_count; lid++) {
+                put(out, "%s%" PRIu32, lid ? "." : "", items[index].lids[lid]);
+            }
+        }
+    }
+    free(values);
+    free(items);
+    return ok;
+}
+
+static int all_zero(const uint8_t *data, size_t size) {
+    for (size_t i = 0; i < size; i++) {
+        if (data[i] != 0) return 0;
+    }
+    return 1;
+}
+
+static int program_objects(const uint8_t *data, size_t size, s7cp_buf *out) {
+    s7cp_reader reader = s7cp_reader_make(data, size);
+    uint64_t return_value;
+    s7cp_tree tree;
+    s7cp_tree_init(&tree);
+    int ok = s7cp_read_vlq_u64(&reader, &return_value) == S7COMMPLUS_OK &&
+             s7cp_decode_trees(&reader, 0, &tree) == S7COMMPLUS_OK &&
+             all_zero(reader.data + reader.offset, s7cp_reader_left(&reader));
+    /* The walk steps over relations and tag lists byte by byte: the oracle refuses them. */
+    for (size_t i = 0; ok && i < tree.count; i++) {
+        s7cp_item_kind kind = tree.items[i].kind;
+        if (kind == S7CP_ITEM_RELATION || kind == S7CP_ITEM_VARTYPES || kind == S7CP_ITEM_VARNAMES) ok = 0;
+    }
+    s7cp_tree_free(&tree);
+    if (!ok) return 0;
+    s7commplus_program_object *objects;
+    size_t count;
+    if (s7cp_parse_program_objects(data, size, &objects, &count) != S7COMMPLUS_OK) return 0;
+    for (size_t i = 0; i < count; i++) {
+        const s7commplus_program_object *o = &objects[i];
+        put(out, "%s%" PRIu32 ":%" PRIu32 ":", i ? ";" : "", o->rid, o->class_id);
+        put_hex(out, (const uint8_t *)o->name, strlen(o->name));
+        put(out, ":");
+        if (o->has_language) put(out, "%" PRIu32, o->language); else put(out, "-");
+        put(out, ":%d:%d:", o->knowhow_protected != 0, o->unlinked != 0);
+        if (o->has_block_number) put(out, "%" PRIu32, o->block_number); else put(out, "-");
+    }
+    if (count == 0) put(out, "none");
+    s7commplus_program_objects_free(objects, count);
+    return 1;
+}
+
+typedef struct candidate_text {
+    s7cp_buf *out;
+    size_t count;
+} candidate_text;
+
+static void put_candidate(void *context, const s7cp_comment_candidate *c) {
+    candidate_text *text = context;
+    put(text->out, "%s%" PRIu32 ":%" PRIu32 ":", text->count++ ? ";" : "", c->rid, c->class_id);
+    put_hex(text->out, (const uint8_t *)c->name, strlen(c->name));
+    put(text->out, ":%d:%d", c->area != 0, c->root != 0);
+    for (size_t a = 0; a < 3; a++) {
+        put(text->out, ":");
+        put_hex(text->out, c->documents[a], c->document_sizes[a]);
+    }
+}
+
+static int comment_objects(const uint8_t *data, size_t size, s7cp_buf *out) {
+    s7cp_reader reader = s7cp_reader_make(data, size);
+    uint64_t return_value;
+    if (s7cp_read_vlq_u64(&reader, &return_value) != S7COMMPLUS_OK) return 0;
+    /* The reference scans for the first object; the oracle takes only replies where it
+     * follows the return value. */
+    size_t at = reader.offset;
+    if (at < size && data[at] != 0xa1 && memchr(data + at, 0xa1, size - at) != NULL) return 0;
+    s7cp_tree tree;
+    s7cp_tree_init(&tree);
+    int ok = s7cp_decode_trees(&reader, 0, &tree) == S7COMMPLUS_OK;
+    s7cp_tree_free(&tree);
+    if (!ok) return 0;
+    candidate_text text = {out, 0};
+    if (s7cp_comment_candidates(data, size, put_candidate, &text) != S7COMMPLUS_OK) return 0;
+    if (text.count == 0) put(out, "none");
+    return 1;
+}
+
+static void put_xml(s7cp_buf *out, const s7cp_xml_node *node) {
+    put(out, "(");
+    put_str_hex(out, node->name);
+    for (size_t i = 0; i < node->attr_count; i++) {
+        put(out, ",");
+        put_str_hex(out, node->attrs[i].name);
+        put(out, "=");
+        put_str_hex(out, node->attrs[i].value);
+    }
+    if (node->text != NULL) {
+        put(out, ",t");
+        put_str_hex(out, node->text);
+    } else {
+        put(out, ",-");
+    }
+    for (size_t i = 0; i < node->child_count; i++) {
+        put(out, ",");
+        put_xml(out, &node->children[i]);
+    }
+    if (node->tail != NULL) {
+        put(out, ",t");
+        put_str_hex(out, node->tail);
+    } else {
+        put(out, ",-");
+    }
+    put(out, ")");
+}
+
+static int xml_kind(const uint8_t *data, size_t size, s7cp_buf *out) {
+    if (!utf8_valid(data, size)) return 0;
+    s7cp_xml_node *root;
+    if (s7cp_xml_parse((const char *)data, size, &root) != S7COMMPLUS_OK) return 0;
+    put_xml(out, root);
+    s7cp_xml_free(root);
+    return 1;
+}
+
+typedef struct comment_text {
+    s7cp_buf *out;
+    size_t count;
+} comment_text;
+
+static void put_line_comment(void *context, const char *value, size_t index, const char *language, const char *text) {
+    comment_text *c = context;
+    if (index == 0) {
+        if (c->count++) put(c->out, ";");
+        put_str_hex(c->out, value);
+        put(c->out, "=");
+    } else {
+        put(c->out, ",");
+    }
+    put_str_hex(c->out, language);
+    put(c->out, ":");
+    put_str_hex(c->out, text);
+}
+
+static int line_comments(const uint8_t *data, size_t size, s7cp_buf *out) {
+    if (size < 1 || 1u + data[0] > size) return 0;
+    size_t key_size = data[0];
+    if (!utf8_valid(data + 1, key_size) || !utf8_valid(data + 1 + key_size, size - 1 - key_size)) return 0;
+    char *key = malloc(key_size + 1);
+    if (key == NULL) return 0;
+    memcpy(key, data + 1, key_size);
+    key[key_size] = '\0';
+    comment_text c = {out, 0};
+    s7commplus_status status =
+        s7cp_line_comments((const char *)data + 1 + key_size, size - 1 - key_size, key, put_line_comment, &c);
+    free(key);
+    if (status != S7COMMPLUS_OK) return 0;
+    if (c.count == 0) put(out, "none");
+    return 1;
+}
+
+static int interface_kind(const char *kind, const uint8_t *data, size_t size, s7cp_buf *out) {
+    int tag_xml = strcmp(kind, "tagxml") == 0;
+    size_t skip = tag_xml ? 0 : 3;
+    if (size < skip || !utf8_valid(data + skip, size - skip)) return 0;
+    size_t max_members = tag_xml ? 0 : s7cp_get_u16(data), max_depth = tag_xml ? 0 : data[2];
+    return s7cp_describe_interface((const char *)data + skip, size - skip, max_members, max_depth, tag_xml, out) ==
+           S7COMMPLUS_OK;
+}
+
+/* A NUL-terminated copy of `size` bytes, or NULL. */
+static char *copy_text(const uint8_t *data, size_t size) {
+    char *text = malloc(size + 1);
+    if (text == NULL) return NULL;
+    if (size > 0) memcpy(text, data, size);
+    text[size] = '\0';
+    return text;
+}
+
+static int id_path(const uint8_t *data, size_t size, s7cp_buf *out) {
+    if (size < 1) return 0;
+    size_t n = data[0];
+    if (1 + n + 2 > size || !utf8_valid(data + 1, n)) return 0;
+    size_t m = s7cp_get_u16(data + 1 + n), start = 3 + n;
+    if (start + m > size || !utf8_valid(data + start, m) || !utf8_valid(data + start + m, size - start - m)) return 0;
+    char *path = copy_text(data + 1, n);
+    if (path == NULL) return 0;
+    char *name = NULL;
+    size_t rest = size - start - m;
+    s7commplus_status status = s7cp_resolve_id_path_of((const char *)data + start, m,
+                                                       rest > 0 ? (const char *)data + start + m : NULL, rest, path, &name);
+    free(path);
+    if (status != S7COMMPLUS_OK) return 0;
+    if (name == NULL) put(out, "none");
+    else put_str_hex(out, name);
+    free(name);
+    return 1;
+}
+
+typedef struct cursor {
+    const uint8_t *data;
+    size_t size, at;
+} cursor;
+
+/* A UInt16 length and that much UTF-8. */
+static int read_text(cursor *c, const uint8_t **text, size_t *size) {
+    if (c->at + 2 > c->size) return 0;
+    *size = s7cp_get_u16(c->data + c->at);
+    if (c->at + 2 + *size > c->size || !utf8_valid(c->data + c->at + 2, *size)) return 0;
+    *text = c->data + c->at + 2;
+    c->at += 2 + *size;
+    return 1;
+}
+
+static void put_texts_of(s7cp_buf *out, const s7commplus_comment_text *texts, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        if (i) put(out, ",");
+        put_str_hex(out, texts[i].language);
+        put(out, ":");
+        put_str_hex(out, texts[i].text);
+    }
+}
+
+static int resolve(const uint8_t *data, size_t size, s7cp_buf *out) {
+    if (size < 6) return 0;
+    size_t max_comments = s7cp_get_u32(data), max_depth = data[4], count = data[5];
+    cursor c = {data, size, 6};
+    s7cp_comment_document *documents = calloc(count ? count : 1, sizeof *documents);
+    char **names = calloc(count ? count : 1, sizeof *names);
+    int ok = documents != NULL && names != NULL;
+    for (size_t i = 0; ok && i < count; i++) {
+        s7cp_comment_document *d = &documents[i];
+        ok = c.at < size;
+        if (!ok) break;
+        uint8_t kind = data[c.at++];
+        const uint8_t *text = NULL;
+        size_t text_size = 0;
+        if (kind <= 1) {
+            d->kind = kind == 0 ? S7CP_COMMENT_DATA_BLOCK : S7CP_COMMENT_BLOCK;
+            ok = read_text(&c, &text, &text_size) && (names[i] = copy_text(text, text_size)) != NULL;
+            d->name = names[i];
+            for (size_t t = 0; ok && t < 2; t++) {
+                ok = read_text(&c, &text, &text_size);
+                d->texts[t] = (const char *)text;
+                d->sizes[t] = text_size;
+            }
+        } else if (kind == 2) {
+            d->kind = S7CP_COMMENT_AREA;
+            ok = c.at < size;
+            if (ok) d->area = data[c.at++];
+            for (size_t t = 0; ok && t < 2; t++) {
+                ok = read_text(&c, &text, &text_size);
+                d->texts[t] = (const char *)text;
+                d->sizes[t] = text_size;
+            }
+            ok = ok && d->area < 5;
+        } else {
+            ok = 0;
+        }
+    }
+    size_t query_count = 0;
+    if (ok) ok = c.at < size;
+    if (ok) query_count = data[c.at++];
+    char **queries = ok ? calloc(2 * (query_count ? query_count : 1), sizeof *queries) : NULL;
+    ok = ok && queries != NULL;
+    for (size_t q = 0; ok && q < 2 * query_count; q++) {
+        const uint8_t *text;
+        size_t text_size;
+        ok = read_text(&c, &text, &text_size) && (queries[q] = copy_text(text, text_size)) != NULL;
+    }
+    s7commplus_comments comments;
+    memset(&comments, 0, sizeof comments);
+    if (ok) ok = s7cp_comments_from_documents(documents, count, max_comments, max_depth, &comments) == S7COMMPLUS_OK;
+    if (ok) {
+        for (size_t e = 0; e < comments.count; e++) {
+            if (e) put(out, ";");
+            put_str_hex(out, comments.entries[e].name);
+            put(out, "=");
+            put_texts_of(out, comments.entries[e].texts, comments.entries[e].text_count);
+        }
+        put(out, "|");
+        for (size_t l = 0; l < comments.language_count; l++) {
+            if (l) put(out, ",");
+            put_str_hex(out, comments.languages[l]);
+        }
+        put(out, "|");
+        s7commplus_comment_text *texts = calloc(comments.language_count + 1, sizeof *texts);
+        ok = texts != NULL;
+        for (size_t q = 0; ok && q < query_count; q++) {
+            if (q) put(out, ",");
+            const char *language = queries[2 * q + 1][0] != '\0' ? queries[2 * q + 1] : NULL;
+            const char *found = s7commplus_comments_find(&comments, queries[2 * q], language);
+            if (found != NULL) put_str_hex(out, found);
+            else put(out, "-");
+            put(out, "/");
+            size_t n = s7commplus_comments_languages(&comments, queries[2 * q], texts, comments.language_count + 1);
+            put_texts_of(out, texts, n);
+        }
+        free(texts);
+    }
+    s7commplus_comments_free(&comments);
+    for (size_t q = 0; queries != NULL && q < 2 * query_count; q++) free(queries[q]);
+    free(queries);
+    for (size_t i = 0; names != NULL && i < count; i++) free(names[i]);
+    free(names);
+    free(documents);
+    return ok;
+}
+
+static int explore_xml(const uint8_t *data, size_t size, s7cp_buf *out) {
+    if (size < 2) return 0;
+    size_t n = s7cp_get_u16(data);
+    if (2 + n > size) return 0;
+    char *text;
+    size_t text_size;
+    if (s7cp_find_and_decompress_with(data + 2 + n, size - 2 - n, n > 0 ? data + 2 : NULL, n, &text, &text_size) !=
+        S7COMMPLUS_OK) {
+        return 0;
+    }
+    if (text == NULL) {
+        put(out, "none");
+    } else {
+        put(out, "t");
+        put_hex(out, (const uint8_t *)text, text_size);
+    }
+    s7commplus_free(text);
+    return 1;
+}
+
+static int ident_es_details(const uint8_t *data, size_t size, s7cp_buf *out) {
+    if (size < 9 || !utf8_valid(data + 9, size - 9)) return 0;
+    s7commplus_block_properties p;
+    memset(&p, 0, sizeof p);
+    p.block_type = data[0] & 1 ? "DB" : "FB";
+    if (data[0] & 2) {
+        p.has_type_info_rid = 1;
+        p.type_info_rid = s7cp_get_u32(data + 1);
+    }
+    if (data[0] & 4) {
+        p.has_number = 1;
+        p.number = s7cp_get_u32(data + 5);
+    }
+    if (s7cp_block_ident_details((const char *)data + 9, size - 9, &p) != S7COMMPLUS_OK) {
+        s7commplus_block_properties_free(&p);
+        return 0;
+    }
+    const char *fields[] = {p.author, p.family, p.user_defined_id, p.version, p.datablock_type};
+    for (size_t i = 0; i < 5; i++) {
+        if (fields[i] != NULL) put_str_hex(out, fields[i]);
+        else put(out, "-");
+        put(out, "/");
+    }
+    const char *kind = s7commplus_db_kind_name(p.db_kind);
+    put(out, "%s/", kind != NULL ? kind : "-");
+    if (p.db_type_name != NULL) put_str_hex(out, p.db_type_name);
+    else put(out, "-");
+    if (p.has_db_type_number) put(out, "/%lld", (long long)p.db_type_number);
+    else put(out, "/-");
+    s7commplus_block_properties_free(&p);
+    return 1;
+}
+
 int s7cp_oracle_kind(const char *kind, const uint8_t *data, size_t size, s7cp_buf *out, size_t *consumed) {
     *consumed = 0;
     s7commplus_pvalue value;
@@ -310,6 +800,23 @@ int s7cp_oracle_kind(const char *kind, const uint8_t *data, size_t size, s7cp_bu
     if (strcmp(kind, "readreply") == 0) return read_reply(data, size, out);
     if (strcmp(kind, "writereply") == 0) return write_reply(data, size, out);
     if (strcmp(kind, "createobj") == 0) return create_object(data, size, out);
+    if (strcmp(kind, "cpustate") == 0) return cpu_state(data, size, out);
+    if (strcmp(kind, "blockprops") == 0) return block_properties(data, size, out);
+    if (strcmp(kind, "incoming") == 0) return incoming(data, size, out);
+    if (strcmp(kind, "reassemble") == 0) return reassemble(data, size, out);
+    if (strcmp(kind, "reflist") == 0) return reference_list(data, size, out, consumed);
+    if (strcmp(kind, "programobjects") == 0) return program_objects(data, size, out);
+    if (strcmp(kind, "commentobjects") == 0) return comment_objects(data, size, out);
+    if (strcmp(kind, "xml") == 0) return xml_kind(data, size, out);
+    if (strcmp(kind, "linecomments") == 0) return line_comments(data, size, out);
+    if (strcmp(kind, "interface") == 0 || strcmp(kind, "tagxml") == 0) return interface_kind(kind, data, size, out);
+    if (strcmp(kind, "idpath") == 0) return id_path(data, size, out);
+    if (strcmp(kind, "resolve") == 0) return resolve(data, size, out);
+    if (strcmp(kind, "explorexml") == 0) return explore_xml(data, size, out);
+    if (strcmp(kind, "identes") == 0) return ident_es_details(data, size, out);
+    if (strcmp(kind, "alarmrecords") == 0) {
+        return s7cp_alarm_records_oracle_text(data, size, out, consumed) == S7COMMPLUS_OK;
+    }
     if (strcmp(kind, "inflate") == 0) return inflate_kind(data, size, out);
     if (strcmp(kind, "presets") == 0) return presets(data, size, out);
     if (strcmp(kind, "gcm24") == 0 || strncmp(kind, "plcsim", 6) == 0) return plcsim_kind(kind, data, size, out);

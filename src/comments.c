@@ -17,6 +17,7 @@
 #include "pyobject.h"
 #include "s7commplus/blob.h"
 #include "text.h"
+#include "comments_internal.h"
 #include "xml.h"
 
 #define ID_OBJECT_VARIABLE_TYPE_NAME 233u
@@ -164,6 +165,16 @@ static int strmap_add(strmap *map, const char *key, size_t value) {
     map->keys[i] = key;
     map->values[i] = value;
     map->count++;
+    return 1;
+}
+
+static int grow(void **items, size_t *capacity, size_t count, size_t size) {
+    if (count < *capacity) return 1;
+    size_t next = *capacity ? *capacity * 2 : 8;
+    void *grown = realloc(*items, next * size);
+    if (grown == NULL) return 0;
+    *items = grown;
+    *capacity = next;
     return 1;
 }
 
@@ -373,6 +384,8 @@ typedef struct mlist {
 struct member {
     char *name;
     char *data_type;
+    int64_t lid, offset, rid; /* INT64_MIN beyond 2**62 in magnitude */
+    char *section;
     int64_t id;
     char *referenced_type; /* NULL: None */
     mlist fields;
@@ -387,6 +400,7 @@ static void mlist_free(mlist *list);
 static void member_free(member *m) {
     free(m->name);
     free(m->data_type);
+    free(m->section);
     free(m->referenced_type);
     free(m->element_type);
     free(m->typed_block);
@@ -673,18 +687,18 @@ static s7commplus_status build_member(const s7cp_xml_node *m, const char *sectio
     const s7cp_xml_node *target;
     s7commplus_status status = subpart(m, subparts, path, &target);
     if (status != S7COMMPLUS_OK) return status;
-    int64_t ignored;
     const char *rid = attr_or(m, "RID", "0");
     int negative;
     uint32_t low;
-    if (!py_int10(attr_or(m, "LID", "0"), &ignored) || !py_int10(attr_or(m, "StdO", "0"), &ignored) ||
-        !py_int(rid[0] != '\0' ? rid : "0", 16, &negative, &ignored, &low, NULL) ||
+    if (!py_int10(attr_or(m, "LID", "0"), &out->lid) || !py_int10(attr_or(m, "StdO", "0"), &out->offset) ||
+        !py_int(rid[0] != '\0' ? rid : "0", 16, &negative, &out->rid, &low, NULL) ||
         !py_int10(attr_or(m, "ID", "0"), &out->id)) {
         return S7COMMPLUS_ERR_MALFORMED;
     }
     out->name = dup(attr_or(m, "Name", ""));
     out->data_type = member_type(m, target);
-    if (out->name == NULL || out->data_type == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
+    out->section = dup(section);
+    if (out->name == NULL || out->data_type == NULL || out->section == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
     if (target != NULL) {
         const char *kind = s7cp_xml_attr_value(target, "Kind");
         const char *block = s7cp_xml_attr_value(target, "Block");
@@ -781,21 +795,93 @@ done:
 typedef struct interface {
     mlist members;
     char *source; /* NULL: None */
+    char *kind;   /* the source's part's Kind; NULL: None */
+    char **references; /* sorted, without duplicates */
+    size_t reference_count;
 } interface;
 
 static void interface_free(interface *i) {
     mlist_free(&i->members);
     free(i->source);
+    free(i->kind);
+    for (size_t r = 0; r < i->reference_count; r++) free(i->references[r]);
+    free(i->references);
     memset(i, 0, sizeof *i);
 }
 
-/* BlockInterface.from_xml (members and source; the references are not needed here). */
-static s7commplus_status interface_from_xml(const char *text, size_t size, interface *out) {
+/* Preorder over the elements named `name`, the node itself included (Element.iter). */
+static int iter_named(const s7cp_xml_node *node, const char *name, nodes *out) {
+    if (s7cp_xml_is(node, name) && !nodes_push(out, node)) return 0;
+    for (size_t i = 0; i < node->child_count; i++) {
+        if (!iter_named(&node->children[i], name, out)) return 0;
+    }
+    return 1;
+}
+
+static int compare_strings(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+/* Add `name` (taken) to the references unless it is empty. */
+static int reference_add(interface *i, char *name, size_t *capacity) {
+    if (name == NULL) return 0;
+    if (name[0] == '\0') {
+        free(name);
+        return 1;
+    }
+    if (!grow((void **)&i->references, capacity, i->reference_count, sizeof *i->references)) {
+        free(name);
+        return 0;
+    }
+    i->references[i->reference_count++] = name;
+    return 1;
+}
+
+/* Remove `name` from the sorted references. */
+static void reference_discard(interface *i, const char *name) {
+    size_t kept = 0;
+    for (size_t r = 0; r < i->reference_count; r++) {
+        if (strcmp(i->references[r], name) == 0) free(i->references[r]);
+        else i->references[kept++] = i->references[r];
+    }
+    i->reference_count = kept;
+}
+
+/* BlockInterface.references, before the primary part's block and the source are taken out. */
+static s7commplus_status collect_references(const s7cp_xml_node *root, interface *out) {
+    nodes found = {0};
+    size_t capacity = 0;
+    int ok = iter_named(root, "Part", &found);
+    for (size_t n = 0; ok && n < found.count; n++) ok = reference_add(out, dup(attr_or(found.items[n], "Block", "")), &capacity);
+    found.count = 0;
+    ok = ok && iter_named(root, "ExternalType", &found);
+    for (size_t n = 0; ok && n < found.count; n++) ok = reference_add(out, dup(attr_or(found.items[n], "Name", "")), &capacity);
+    found.count = 0;
+    ok = ok && iter_named(root, "Member", &found);
+    for (size_t n = 0; ok && n < found.count; n++) {
+        char *block = type_block(attr_or(found.items[n], "Type", ""));
+        if (block != NULL) ok = reference_add(out, block, &capacity);
+    }
+    free(found.items);
+    if (!ok) return S7COMMPLUS_ERR_NO_MEMORY;
+    if (out->reference_count > 1) qsort(out->references, out->reference_count, sizeof *out->references, compare_strings);
+    size_t kept = 0;
+    for (size_t r = 0; r < out->reference_count; r++) {
+        if (kept > 0 && strcmp(out->references[kept - 1], out->references[r]) == 0) free(out->references[r]);
+        else out->references[kept++] = out->references[r];
+    }
+    out->reference_count = kept;
+    return S7COMMPLUS_OK;
+}
+
+/* BlockInterface.from_xml */
+static s7commplus_status interface_from_xml(const char *text, size_t size, size_t max_members, size_t max_depth,
+                                            interface *out) {
     memset(out, 0, sizeof *out);
     s7cp_xml_node *root = NULL;
     s7commplus_status status = s7cp_xml_parse(text, size, &root);
     if (status != S7COMMPLUS_OK) return status;
+    status = collect_references(root, out);
     const s7cp_xml_node *primary = child(root, "Part");
+    if (primary != NULL) reference_discard(out, attr_or(primary, "Block", ""));
     if (primary != NULL && strcmp(attr_or(primary, "Kind", ""), "Values") == 0) {
         static const char *const SUBPARTS_PART[] = {"SubParts", "Part"};
         nodes found = {0};
@@ -810,12 +896,14 @@ static s7commplus_status interface_from_xml(const char *text, size_t size, inter
             const char *kind = s7cp_xml_attr_value(primary, "Kind");
             if (kind != NULL && (strcmp(kind, "BlockSource") == 0 || strcmp(kind, "DataTypeSource") == 0)) {
                 out->source = dup(block);
-                if (out->source == NULL) status = S7COMMPLUS_ERR_NO_MEMORY;
+                out->kind = dup(kind);
+                if (out->source == NULL || out->kind == NULL) status = S7COMMPLUS_ERR_NO_MEMORY;
+                else reference_discard(out, block);
             }
         }
     }
     if (primary != NULL && status == S7COMMPLUS_OK) {
-        limits lim = {INTERFACE_MAX_MEMBERS, 0, INTERFACE_MAX_DEPTH};
+        limits lim = {max_members, 0, max_depth};
         seen path = {NULL, 0};
         status = parse_source_part(primary, "", &path, &lim, &out->members);
     }
@@ -833,14 +921,6 @@ static int is_decimal(const char *text) {
     return 1;
 }
 
-/* Preorder over the elements named `name`, the node itself included (Element.iter). */
-static int iter_named(const s7cp_xml_node *node, const char *name, nodes *out) {
-    if (s7cp_xml_is(node, name) && !nodes_push(out, node)) return 0;
-    for (size_t i = 0; i < node->child_count; i++) {
-        if (!iter_named(&node->children[i], name, out)) return 0;
-    }
-    return 1;
-}
 
 /* BlockInterface.from_tag_xml for one document: each Ident as a member with its LID as id. */
 static s7commplus_status tags_from_xml(const char *text, size_t size, mlist *out) {
@@ -860,14 +940,102 @@ static s7commplus_status tags_from_xml(const char *text, size_t size, mlist *out
             break;
         }
         py_int10(lid, &m->id);
+        m->lid = m->id;
         const s7cp_xml_node *udt = child(ident, "UserDataType");
         const char *udt_name = udt != NULL && udt->text != NULL ? udt->text : "";
         m->name = dup(name);
         m->data_type = udt_name[0] != '\0' ? join3("\"", udt_name, "\"") : dup("");
-        if (m->name == NULL || m->data_type == NULL || !member_derive(m)) status = S7COMMPLUS_ERR_NO_MEMORY;
+        m->section = dup("");
+        if (m->name == NULL || m->data_type == NULL || m->section == NULL || !member_derive(m)) {
+            status = S7COMMPLUS_ERR_NO_MEMORY;
+        }
     }
     free(idents.items);
     s7cp_xml_free(root);
+    return status;
+}
+
+/* ------------------------------------------------------------------------------------ */
+/* The decoder oracle's view of an interface                                              */
+
+static void describe_hex(s7cp_buf *out, const char *text) {
+    static const char digits[] = "0123456789abcdef";
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        s7cp_buf_u8(out, (uint8_t)digits[*p >> 4]);
+        s7cp_buf_u8(out, (uint8_t)digits[*p & 15]);
+    }
+}
+
+static void describe_int(s7cp_buf *out, int64_t value) {
+    char text[32];
+    int n = snprintf(text, sizeof text, "%lld", (long long)value);
+    s7cp_buf_append(out, text, (size_t)n);
+}
+
+static void describe_member(s7cp_buf *out, const member *m) {
+    s7cp_buf_u8(out, '(');
+    describe_hex(out, m->name);
+    s7cp_buf_u8(out, ':');
+    describe_hex(out, m->data_type);
+    s7cp_buf_u8(out, ':');
+    describe_int(out, m->lid);
+    s7cp_buf_u8(out, ':');
+    describe_int(out, m->offset);
+    s7cp_buf_u8(out, ':');
+    describe_int(out, m->rid);
+    s7cp_buf_u8(out, ':');
+    describe_hex(out, m->section);
+    s7cp_buf_u8(out, ':');
+    describe_int(out, m->id);
+    s7cp_buf_u8(out, ':');
+    if (m->referenced_type != NULL && m->referenced_type[0] != '\0') describe_hex(out, m->referenced_type);
+    else s7cp_buf_u8(out, '-');
+    for (size_t i = 0; i < m->fields.count; i++) {
+        s7cp_buf_u8(out, ',');
+        describe_member(out, &m->fields.items[i]);
+    }
+    s7cp_buf_u8(out, ')');
+}
+
+s7commplus_status s7cp_describe_interface(const char *xml, size_t size, size_t max_members, size_t max_depth, int tag_xml,
+                                          s7cp_buf *out) {
+    interface i;
+    memset(&i, 0, sizeof i);
+    s7commplus_status status;
+    if (tag_xml) {
+        status = tags_from_xml(xml, size, &i.members);
+        size_t capacity = 0;
+        for (size_t m = 0; m < i.members.count && status == S7COMMPLUS_OK; m++) {
+            if (i.members.items[m].data_type[0] == '\0') continue;
+            if (!reference_add(&i, dup(i.members.items[m].element_type), &capacity)) status = S7COMMPLUS_ERR_NO_MEMORY;
+        }
+        if (i.reference_count > 1) qsort(i.references, i.reference_count, sizeof *i.references, compare_strings);
+        size_t kept = 0;
+        for (size_t r = 0; r < i.reference_count; r++) {
+            if (kept > 0 && strcmp(i.references[kept - 1], i.references[r]) == 0) free(i.references[r]);
+            else i.references[kept++] = i.references[r];
+        }
+        i.reference_count = kept;
+    } else {
+        status = interface_from_xml(xml, size, max_members, max_depth, &i);
+    }
+    if (status == S7COMMPLUS_OK) {
+        s7cp_buf_u8(out, '[');
+        for (size_t m = 0; m < i.members.count; m++) describe_member(out, &i.members.items[m]);
+        s7cp_buf_append(out, "];", 2);
+        if (i.source != NULL && i.source[0] != '\0') describe_hex(out, i.source);
+        else s7cp_buf_u8(out, '-');
+        s7cp_buf_u8(out, ';');
+        if (i.kind != NULL && i.kind[0] != '\0') describe_hex(out, i.kind);
+        else s7cp_buf_u8(out, '-');
+        s7cp_buf_u8(out, ';');
+        for (size_t r = 0; r < i.reference_count; r++) {
+            if (r) s7cp_buf_u8(out, ',');
+            describe_hex(out, i.references[r]);
+        }
+        if (out->failed) status = S7COMMPLUS_ERR_NO_MEMORY;
+    }
+    interface_free(&i);
     return status;
 }
 
@@ -923,6 +1091,38 @@ static s7commplus_status add_streams(const uint8_t *data, size_t size, streams *
     return S7COMMPLUS_OK;
 }
 
+/* The <Comment> entries of one document into `out` (part of _parse_comments). */
+static s7commplus_status document_comments(const s7cp_xml_node *root, const char *key, cmap *out) {
+    s7commplus_status status = S7COMMPLUS_OK;
+    nodes comments = {0};
+    if (!iter_named(root, "Comment", &comments)) status = S7COMMPLUS_ERR_NO_MEMORY;
+    for (size_t c = 0; c < comments.count && status == S7COMMPLUS_OK; c++) {
+        const char *value = s7cp_xml_attr_value(comments.items[c], key);
+        if (value == NULL) continue;
+        nodes entries = {0};
+        texts found = {0};
+        if (!iter_named(comments.items[c], "DictEntry", &entries)) status = S7COMMPLUS_ERR_NO_MEMORY;
+        for (size_t e = 0; e < entries.count && status == S7COMMPLUS_OK; e++) {
+            if (entries.items[e]->text == NULL) continue;
+            status = texts_set(&found, attr_or(entries.items[e], "Language", ""), entries.items[e]->text);
+        }
+        if (status == S7COMMPLUS_OK && found.count > 0) {
+            char *copy = dup(value);
+            int added;
+            if (copy == NULL) {
+                status = S7COMMPLUS_ERR_NO_MEMORY;
+            } else {
+                entry *target = cmap_entry(out, copy, &added, &status);
+                if (target != NULL) status = texts_update(&target->texts, &found);
+            }
+        }
+        texts_free(&found);
+        free(entries.items);
+    }
+    free(comments.items);
+    return status;
+}
+
 /* _parse_comments: {key: {language: text}} from the <Comment> entries of the `kind` documents. */
 static s7commplus_status parse_comments(const streams *s, const char *kind, const char *key, cmap *out) {
     for (size_t i = 0; i < s->count; i++) {
@@ -930,36 +1130,27 @@ static s7commplus_status parse_comments(const streams *s, const char *kind, cons
         s7cp_xml_node *root = NULL;
         s7commplus_status status = s7cp_xml_parse(s->items[i].text, s->items[i].size, &root);
         if (status != S7COMMPLUS_OK) return status;
-        nodes comments = {0};
-        if (!iter_named(root, "Comment", &comments)) status = S7COMMPLUS_ERR_NO_MEMORY;
-        for (size_t c = 0; c < comments.count && status == S7COMMPLUS_OK; c++) {
-            const char *value = s7cp_xml_attr_value(comments.items[c], key);
-            if (value == NULL) continue;
-            nodes entries = {0};
-            texts found = {0};
-            if (!iter_named(comments.items[c], "DictEntry", &entries)) status = S7COMMPLUS_ERR_NO_MEMORY;
-            for (size_t e = 0; e < entries.count && status == S7COMMPLUS_OK; e++) {
-                if (entries.items[e]->text == NULL) continue;
-                status = texts_set(&found, attr_or(entries.items[e], "Language", ""), entries.items[e]->text);
-            }
-            if (status == S7COMMPLUS_OK && found.count > 0) {
-                char *copy = dup(value);
-                int added;
-                if (copy == NULL) {
-                    status = S7COMMPLUS_ERR_NO_MEMORY;
-                } else {
-                    entry *target = cmap_entry(out, copy, &added, &status);
-                    if (target != NULL) status = texts_update(&target->texts, &found);
-                }
-            }
-            texts_free(&found);
-            free(entries.items);
-        }
-        free(comments.items);
+        status = document_comments(root, key, out);
         s7cp_xml_free(root);
         if (status != S7COMMPLUS_OK) return status;
     }
     return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7cp_line_comments(const char *xml, size_t size, const char *key, s7cp_line_comment_fn fn,
+                                     void *context) {
+    s7cp_xml_node *root = NULL;
+    S7CP_TRY(s7cp_xml_parse(xml, size, &root));
+    cmap found = {0};
+    s7commplus_status status = document_comments(root, key, &found);
+    s7cp_xml_free(root);
+    for (size_t i = 0; i < found.count && status == S7COMMPLUS_OK; i++) {
+        for (size_t t = 0; t < found.items[i].texts.count; t++) {
+            fn(context, found.items[i].key, t, found.items[i].texts.items[t].language, found.items[i].texts.items[t].text);
+        }
+    }
+    cmap_free(&found);
+    return status;
 }
 
 typedef struct block {
@@ -984,7 +1175,7 @@ static s7commplus_status for_block(const streams *s, block *out) {
             if (strcmp(s->items[i].preset->kind, KINDS[k]) == 0) chosen = &s->items[i];
         }
     }
-    if (chosen != NULL) status = interface_from_xml(chosen->text, chosen->size, &out->interface);
+    if (chosen != NULL) status = interface_from_xml(chosen->text, chosen->size, INTERFACE_MAX_MEMBERS, INTERFACE_MAX_DEPTH, &out->interface);
     if (status == S7COMMPLUS_OK) status = parse_comments(s, "LineComm", "Path", &out->line_comments);
     return status;
 }
@@ -1029,46 +1220,44 @@ static void collector_free(collector *c) {
     strmap_free(&c->root_index);
 }
 
-static int grow(void **items, size_t *capacity, size_t count, size_t size) {
-    if (count < *capacity) return 1;
-    size_t next = *capacity ? *capacity * 2 : 8;
-    void *grown = realloc(*items, next * size);
-    if (grown == NULL) return 0;
-    *items = grown;
-    *capacity = next;
-    return 1;
-}
 
-/* The name of an object, as client._parse_program_objects decodes it. */
+/* The name of an object, as CommentCollector.add decodes it (codec.decode_object_name). */
 static char *object_name(const s7cp_buf *raw) {
     s7cp_buf text;
     s7cp_buf_init(&text);
-    if (memchr(raw->data != NULL ? raw->data : (const uint8_t *)"", 0, raw->size) != NULL) {
-        s7cp_utf8_from_utf16be(&text, raw->data, raw->size);
-    } else {
-        s7cp_utf8_from_latin1(&text, raw->data, raw->size);
-    }
-    while (text.size > 0 && text.data[text.size - 1] == 0) text.size--;
+    s7cp_object_name(&text, raw->data != NULL ? raw->data : (const uint8_t *)"", raw->size);
     char *out = text.failed ? NULL : dup_n((const char *)text.data, text.size);
     s7cp_buf_free(&text);
     return out;
 }
 
 /* One object of the reply, in the order the reference's breadth-first walk takes them. */
-static s7commplus_status collect_object(collector *c, const s7cp_py_obj *obj) {
-    uint32_t rid = obj->relation_id;
-    int is_area = area_name(rid) != NULL;
+/* Whether CommentCollector.add takes the object: a process area, or a named block. *name
+ * is its name (allocated) when it does. */
+static s7commplus_status comment_candidate(const s7cp_py_obj *obj, char **name, int *is_area, int *is_root) {
     s7cp_buf empty = {0};
-    char *name = object_name(obj->present[0] ? &obj->values[0] : &empty);
-    if (name == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
-    int is_block = name[0] != '\0' &&
+    *is_area = area_name(obj->relation_id) != NULL;
+    *is_root = obj->class_id == ID_DB_CLASS && (obj->relation_id & 0xffff0000u) == 0x8a0e0000u;
+    *name = object_name(obj->present[0] ? &obj->values[0] : &empty);
+    if (*name == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
+    int is_block = (*name)[0] != '\0' &&
                    (obj->class_id == ID_DB_CLASS || obj->class_id == ID_FB_CLASS || obj->class_id == ID_UDT_CLASS);
-    if (!is_area && !is_block) {
-        free(name);
-        return S7COMMPLUS_OK;
+    if (!*is_area && !is_block) {
+        free(*name);
+        *name = NULL;
     }
+    return S7COMMPLUS_OK;
+}
+
+static s7commplus_status collect_object(void *context, const s7cp_py_obj *obj) {
+    collector *c = context;
+    uint32_t rid = obj->relation_id;
+    char *name;
+    int is_area, is_root;
+    S7CP_TRY(comment_candidate(obj, &name, &is_area, &is_root));
+    if (name == NULL) return S7COMMPLUS_OK;
     size_t index;
-    if (obj->class_id == ID_DB_CLASS && (rid & 0xffff0000u) == 0x8a0e0000u && !strmap_get(&c->root_index, name, &index)) {
+    if (is_root && !strmap_get(&c->root_index, name, &index)) {
         char *root = dup(name);
         if (root == NULL || !grow((void **)&c->roots, &c->root_capacity, c->root_count, sizeof *c->roots) ||
             !strmap_add(&c->root_index, root, c->root_count)) {
@@ -1137,8 +1326,9 @@ static s7commplus_status collect_object(collector *c, const s7cp_py_obj *obj) {
     return S7COMMPLUS_OK;
 }
 
-/* CommentCollector.add */
-static s7commplus_status collector_add(collector *c, const uint8_t *reply, size_t size) {
+/* The objects of an EXPLORE reply in the order CommentCollector.add takes them. */
+static s7commplus_status walk_objects(const uint8_t *reply, size_t size,
+                                      s7commplus_status (*visit)(void *context, const s7cp_py_obj *obj), void *context) {
     size_t position = 0;
     uint64_t return_value;
     if (!s7cp_py_vlq(reply, size, &position, 1, &return_value)) return S7COMMPLUS_ERR_MALFORMED;
@@ -1169,11 +1359,48 @@ static s7commplus_status collector_add(collector *c, const uint8_t *reply, size_
             capacity = next;
         }
         for (size_t i = 0; i < obj->child_count; i++) queue[tail++] = &obj->children[i];
-        status = collect_object(c, obj);
+        status = visit(context, obj);
     }
     free(queue);
     s7cp_py_objects_free(objects, count, 3);
     return status;
+}
+
+/* CommentCollector.add */
+static s7commplus_status collector_add(collector *c, const uint8_t *reply, size_t size) {
+    return walk_objects(reply, size, collect_object, c);
+}
+
+typedef struct candidate_walk {
+    s7cp_comment_candidate_fn fn;
+    void *context;
+} candidate_walk;
+
+static s7commplus_status visit_candidate(void *context, const s7cp_py_obj *obj) {
+    candidate_walk *walk = context;
+    char *name;
+    int is_area, is_root;
+    S7CP_TRY(comment_candidate(obj, &name, &is_area, &is_root));
+    if (name == NULL) return S7COMMPLUS_OK;
+    s7cp_comment_candidate found;
+    found.rid = obj->relation_id;
+    found.class_id = obj->class_id;
+    found.name = name;
+    found.area = is_area;
+    found.root = is_root;
+    for (size_t a = 0; a < 3; a++) {
+        found.documents[a] = obj->present[a] ? obj->values[a].data : NULL;
+        found.document_sizes[a] = obj->present[a] ? obj->values[a].size : 0;
+    }
+    walk->fn(walk->context, &found);
+    free(name);
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7cp_comment_candidates(const uint8_t *reply, size_t size, s7cp_comment_candidate_fn fn,
+                                          void *context) {
+    candidate_walk walk = {fn, context};
+    return walk_objects(reply, size, visit_candidate, &walk);
 }
 
 /* ------------------------------------------------------------------------------------ */
@@ -1582,6 +1809,9 @@ static s7commplus_status build_result(cmap *entries, s7commplus_comments *out) {
     return S7COMMPLUS_OK;
 }
 
+static s7commplus_status collect_resolve(collector *collected, s7commplus_status status, size_t max_comments,
+                                         size_t max_depth, s7commplus_comments *comments);
+
 s7commplus_status s7commplus_collect_comments(const uint8_t *reply, size_t size, size_t max_comments, size_t max_depth,
                                               s7commplus_comments *comments) {
     if (comments == NULL || (reply == NULL && size > 0)) return S7COMMPLUS_ERR_ARGUMENT;
@@ -1589,6 +1819,13 @@ s7commplus_status s7commplus_collect_comments(const uint8_t *reply, size_t size,
     collector c;
     memset(&c, 0, sizeof c);
     s7commplus_status status = collector_add(&c, reply, size);
+    return collect_resolve(&c, status, max_comments, max_depth, comments);
+}
+
+/* Resolve the collector's comments into `comments` (when `status` is OK) and free it. */
+static s7commplus_status collect_resolve(collector *collected, s7commplus_status status, size_t max_comments,
+                                         size_t max_depth, s7commplus_comments *comments) {
+    collector c = *collected;
     resolver r = {&c, max_comments, max_depth, 0, NULL, 0, NULL};
     cmap result;
     memset(&result, 0, sizeof result);
@@ -1735,4 +1972,144 @@ const char *s7commplus_comments_find(const s7commplus_comments *comments, const 
     }
     free(texts_found);
     return result;
+}
+
+/* ------------------------------------------------------------------------------------ */
+/* The decoder oracle's collector of documents                                            */
+
+static const s7commplus_preset PRESET_INTERFACE = {0, "IntfDesc", 0};
+static const s7commplus_preset PRESET_LINE_COMMENTS = {0, "LineComm", 0};
+static const s7commplus_preset PRESET_TAGS = {0, "IntfDescTag", 0};
+static const s7commplus_preset PRESET_TAG_COMMENTS = {0, "TagLineComm", 0};
+
+/* The non-empty documents as streams; they borrow the texts. */
+static void document_streams(const char *const texts[2], const size_t sizes[2], const s7commplus_preset *kinds[2],
+                             stream items[2], streams *out) {
+    out->items = items;
+    out->count = 0;
+    out->capacity = 2;
+    for (size_t i = 0; i < 2; i++) {
+        if (sizes[i] == 0) continue;
+        items[out->count].preset = kinds[i];
+        items[out->count].text = (char *)texts[i];
+        items[out->count].size = sizes[i];
+        out->count++;
+    }
+}
+
+s7commplus_status s7cp_comments_from_documents(const s7cp_comment_document *documents, size_t count, size_t max_comments,
+                                               size_t max_depth, s7commplus_comments *comments) {
+    memset(comments, 0, sizeof *comments);
+    collector c;
+    memset(&c, 0, sizeof c);
+    s7commplus_status status = S7COMMPLUS_OK;
+    for (size_t d = 0; d < count && status == S7COMMPLUS_OK; d++) {
+        const s7cp_comment_document *doc = &documents[d];
+        stream items[2];
+        streams st;
+        block parsed;
+        memset(&parsed, 0, sizeof parsed);
+        if (doc->kind == S7CP_COMMENT_AREA) {
+            if (doc->area >= sizeof AREAS / sizeof AREAS[0]) return S7COMMPLUS_ERR_ARGUMENT;
+            const s7commplus_preset *kinds[2] = {&PRESET_TAGS, &PRESET_TAG_COMMENTS};
+            document_streams(doc->texts, doc->sizes, kinds, items, &st);
+            if (st.count == 0) continue;
+            s7commplus_status parsed_status = for_area(&st, &parsed);
+            if (parsed_status == S7COMMPLUS_ERR_NO_MEMORY) status = parsed_status;
+            if (parsed_status != S7COMMPLUS_OK) {
+                block_clear(&parsed);
+                continue;
+            }
+            parsed.rid = AREAS[doc->area].rid;
+            size_t i = 0;
+            while (i < c.area_count && c.areas[i].rid != parsed.rid) i++;
+            if (i < c.area_count) {
+                block_clear(&c.areas[i]);
+                c.areas[i] = parsed;
+            } else if (grow((void **)&c.areas, &c.area_capacity, c.area_count, sizeof *c.areas)) {
+                c.areas[c.area_count++] = parsed;
+            } else {
+                block_clear(&parsed);
+                status = S7COMMPLUS_ERR_NO_MEMORY;
+            }
+            continue;
+        }
+        if (doc->name[0] == '\0') continue;
+        size_t index;
+        if (doc->kind == S7CP_COMMENT_DATA_BLOCK && !strmap_get(&c.root_index, doc->name, &index)) {
+            char *root = dup(doc->name);
+            if (root == NULL || !grow((void **)&c.roots, &c.root_capacity, c.root_count, sizeof *c.roots) ||
+                !strmap_add(&c.root_index, root, c.root_count)) {
+                free(root);
+                status = S7COMMPLUS_ERR_NO_MEMORY;
+                break;
+            }
+            c.roots[c.root_count++] = root;
+        }
+        const s7commplus_preset *kinds[2] = {&PRESET_INTERFACE, &PRESET_LINE_COMMENTS};
+        document_streams(doc->texts, doc->sizes, kinds, items, &st);
+        if (st.count == 0) continue;
+        s7commplus_status parsed_status = for_block(&st, &parsed);
+        if (parsed_status == S7COMMPLUS_ERR_NO_MEMORY) status = parsed_status;
+        if (parsed_status != S7COMMPLUS_OK) {
+            block_clear(&parsed);
+            continue;
+        }
+        if (strmap_get(&c.block_index, doc->name, &index)) {
+            block_clear(&c.blocks[index]);
+            parsed.name = c.blocks[index].name;
+            c.blocks[index] = parsed;
+            continue;
+        }
+        parsed.name = dup(doc->name);
+        if (parsed.name == NULL || !grow((void **)&c.blocks, &c.block_capacity, c.block_count, sizeof *c.blocks) ||
+            !strmap_add(&c.block_index, parsed.name, c.block_count)) {
+            free(parsed.name);
+            block_clear(&parsed);
+            status = S7COMMPLUS_ERR_NO_MEMORY;
+            break;
+        }
+        c.blocks[c.block_count++] = parsed;
+    }
+    return collect_resolve(&c, status, max_comments, max_depth, comments);
+}
+
+s7commplus_status s7cp_resolve_id_path_of(const char *xml, size_t size, const char *types_xml, size_t types_size,
+                                          const char *id_path, char **name) {
+    *name = NULL;
+    interface main_interface;
+    S7CP_TRY(interface_from_xml(xml, size, INTERFACE_MAX_MEMBERS, INTERFACE_MAX_DEPTH, &main_interface));
+    collector c;
+    memset(&c, 0, sizeof c);
+    s7commplus_status status = S7COMMPLUS_OK;
+    if (types_xml != NULL) {
+        /* The types document must parse even when nothing references it. */
+        interface check;
+        status = interface_from_xml(types_xml, types_size, INTERFACE_MAX_MEMBERS, INTERFACE_MAX_DEPTH, &check);
+        if (status == S7COMMPLUS_OK) interface_free(&check);
+        for (size_t i = 0; i < main_interface.reference_count && status == S7COMMPLUS_OK; i++) {
+            block typed;
+            memset(&typed, 0, sizeof typed);
+            status = interface_from_xml(types_xml, types_size, INTERFACE_MAX_MEMBERS, INTERFACE_MAX_DEPTH, &typed.interface);
+            if (status != S7COMMPLUS_OK) break;
+            typed.name = dup(main_interface.references[i]);
+            if (typed.name == NULL || !grow((void **)&c.blocks, &c.block_capacity, c.block_count, sizeof *c.blocks) ||
+                !strmap_add(&c.block_index, typed.name, c.block_count)) {
+                free(typed.name);
+                block_clear(&typed);
+                status = S7COMMPLUS_ERR_NO_MEMORY;
+                break;
+            }
+            c.blocks[c.block_count++] = typed;
+        }
+    }
+    if (status == S7COMMPLUS_OK) {
+        resolver r = {&c, S7COMMPLUS_COMMENTS_MAX_COMMENTS, S7COMMPLUS_COMMENTS_MAX_DEPTH, 0, NULL, 0, NULL};
+        int oom = 0;
+        *name = resolve_id_path(&r, &main_interface.members, id_path, &oom);
+        if (oom) status = S7COMMPLUS_ERR_NO_MEMORY;
+    }
+    interface_free(&main_interface);
+    collector_free(&c);
+    return status;
 }

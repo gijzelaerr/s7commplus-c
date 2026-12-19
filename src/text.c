@@ -1,5 +1,7 @@
 #include "text.h"
 
+#include <string.h>
+
 static void put_code_point(s7cp_buf *out, uint32_t c) {
     if (c < 0x80) {
         s7cp_buf_u8(out, (uint8_t)c);
@@ -81,4 +83,25 @@ void s7cp_utf8_from_utf16be(s7cp_buf *out, const uint8_t *text, size_t size) {
         put_code_point(out, unit >= 0xd800 && unit <= 0xdfff ? REPLACEMENT : unit);
     }
     if (at < size) put_code_point(out, REPLACEMENT);
+}
+
+int s7cp_utf8_valid(const uint8_t *text, size_t size) {
+    s7cp_buf decoded;
+    s7cp_buf_init(&decoded);
+    s7cp_utf8_lossy(&decoded, text, size);
+    int valid = !decoded.failed && decoded.size == size && (size == 0 || memcmp(decoded.data, text, size) == 0);
+    s7cp_buf_free(&decoded);
+    return valid;
+}
+
+void s7cp_object_name(s7cp_buf *out, const uint8_t *value, size_t size) {
+    size_t start = out->size;
+    if (size > 0 && memchr(value, 0, size) != NULL) {
+        s7cp_utf8_from_utf16be(out, value, size);
+    } else if (s7cp_utf8_valid(value, size)) {
+        s7cp_buf_append(out, value, size);
+    } else {
+        s7cp_utf8_from_latin1(out, value, size);
+    }
+    while (out->size > start && out->data[out->size - 1] == 0) out->size--;
 }

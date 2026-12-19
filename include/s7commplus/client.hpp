@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -117,6 +118,9 @@ struct ProgramObject {
     std::string name;
     std::uint32_t block_number = 0;
     bool is_datablock = false;
+    std::optional<std::uint32_t> language;  ///< Block.BlockLanguage, when the reply carried it
+    bool knowhow_protected = false;
+    bool unlinked = false;
 };
 
 /// A readable tag, as browse() lists it.
@@ -615,8 +619,16 @@ private:
         out.reserve(count);
         for (std::size_t i = 0; i < count; i++) {
             const s7commplus_program_object& o = objects[i];
-            out.push_back({o.rid, o.class_id, o.name, s7commplus_program_object_number(&o),
-                           s7commplus_program_object_is_datablock(&o) != 0});
+            ProgramObject object;
+            object.rid = o.rid;
+            object.class_id = o.class_id;
+            object.name = o.name;
+            object.block_number = s7commplus_program_object_number(&o);
+            object.is_datablock = s7commplus_program_object_is_datablock(&o) != 0;
+            if (o.has_language) object.language = o.language;
+            object.knowhow_protected = o.knowhow_protected != 0;
+            object.unlinked = o.unlinked != 0;
+            out.push_back(std::move(object));
         }
         s7commplus_program_objects_free(objects, count);
         return out;
