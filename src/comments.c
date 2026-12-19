@@ -1039,16 +1039,11 @@ static int grow(void **items, size_t *capacity, size_t count, size_t size) {
     return 1;
 }
 
-/* The name of an object, as client._parse_program_objects decodes it. */
+/* The name of an object, as comments.py decodes it (codec.decode_object_name). */
 static char *object_name(const s7cp_buf *raw) {
     s7cp_buf text;
     s7cp_buf_init(&text);
-    if (memchr(raw->data != NULL ? raw->data : (const uint8_t *)"", 0, raw->size) != NULL) {
-        s7cp_utf8_from_utf16be(&text, raw->data, raw->size);
-    } else {
-        s7cp_utf8_from_latin1(&text, raw->data, raw->size);
-    }
-    while (text.size > 0 && text.data[text.size - 1] == 0) text.size--;
+    s7cp_utf8_from_object_name(&text, raw->data != NULL ? raw->data : (const uint8_t *)"", raw->size);
     char *out = text.failed ? NULL : dup_n((const char *)text.data, text.size);
     s7cp_buf_free(&text);
     return out;

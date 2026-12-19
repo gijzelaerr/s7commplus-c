@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Password legitimation picks the new exchange for every S7-1200 G2, not only the order numbers
+  ending in `50-0XB0`: the CPU 1216C/1217C G2 (`51-0XB0`) and every SIPLUS G2 got none at V4.2,
+  so no password was sent. SIPLUS RAIL (`6AG2 ...`) order numbers are read too, as
+  s7commplus does (gijzelaerr/s7commplus-python#327).
+- The device table holds every CPU of TIA Portal V21.1's catalog (348 entries, was 76).
+- Block, comment and type-info object names are read as UTF-8 first and latin-1 only when they are
+  not valid UTF-8, as s7commplus does since gijzelaerr/s7commplus-python#326: an S7-1200 sends
+  `Fußboden` as UTF-8, which came out as mojibake (or U+FFFD in block properties).
+- `browse` reads a top-level Bool's optimized and standard bits from its BitoffsetinfoFlags, as
+  s7commplus does since gijzelaerr/s7commplus-python#310; they came from the AttributeFlags, which
+  gave wrong bits on an S7-1500 (FW V2.9).
 - The decoder oracles check 28 of the 44 kinds of the s7commplus-lean conformance corpus
   (was 12). Fixes for what the new kinds found, each now as strict as s7commplus-lean:
   - A GetMultiVariables or SetMultiVariables reply must end its value and error lists with

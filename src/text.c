@@ -1,5 +1,7 @@
 #include "text.h"
 
+#include <string.h>
+
 static void put_code_point(s7cp_buf *out, uint32_t c) {
     if (c < 0x80) {
         s7cp_buf_u8(out, (uint8_t)c);
@@ -81,4 +83,50 @@ void s7cp_utf8_from_utf16be(s7cp_buf *out, const uint8_t *text, size_t size) {
         put_code_point(out, unit >= 0xd800 && unit <= 0xdfff ? REPLACEMENT : unit);
     }
     if (at < size) put_code_point(out, REPLACEMENT);
+}
+
+int s7cp_utf8_valid(const uint8_t *text, size_t size) {
+    size_t i = 0;
+    while (i < size) {
+        uint8_t c = text[i];
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        size_t extra;
+        uint8_t low = 0x80, high = 0xbf; /* the range of the second byte */
+        if (c >= 0xc2 && c <= 0xdf) {
+            extra = 1;
+        } else if (c >= 0xe0 && c <= 0xef) {
+            extra = 2;
+            if (c == 0xe0) low = 0xa0;
+            if (c == 0xed) high = 0x9f;
+        } else if (c >= 0xf0 && c <= 0xf4) {
+            extra = 3;
+            if (c == 0xf0) low = 0x90;
+            if (c == 0xf4) high = 0x8f;
+        } else {
+            return 0;
+        }
+        if (size - i <= extra) return 0;
+        if (text[i + 1] < low || text[i + 1] > high) return 0;
+        for (size_t k = 2; k <= extra; k++) {
+            if ((text[i + k] & 0xc0) != 0x80) return 0;
+        }
+        i += extra + 1;
+    }
+    return 1;
+}
+
+void s7cp_utf8_from_object_name(s7cp_buf *out, const uint8_t *text, size_t size) {
+    size_t start = out->size;
+    if (size == 0) return;
+    if (memchr(text, 0, size) != NULL) {
+        s7cp_utf8_from_utf16be(out, text, size);
+    } else if (s7cp_utf8_valid(text, size)) {
+        s7cp_buf_append(out, text, size);
+    } else {
+        s7cp_utf8_from_latin1(out, text, size);
+    }
+    while (out->size > start && out->data[out->size - 1] == 0) out->size--;
 }

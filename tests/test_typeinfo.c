@@ -93,6 +93,35 @@ static void test_captured(void) {
     }
 }
 
+/* A top-level Bool (POffsetInfoType 8) takes both bits from the BitoffsetinfoFlags, not the
+ * AttributeFlags (s7commplus #310): flags 0x35 give standard bit 3 and optimized bit 5. */
+static void test_top_level_bool(void) {
+    uint8_t reply[128];
+    size_t size = from_hex("00"
+                           "a1000000008416" "0000"
+                           "a192000001" "000000"
+                           "ab"
+                           "0014"                                  /* one block of 20 bytes */
+                           "00000000"                              /* FirstId */
+                           "09000000" "00000000" "01" "8001" "35" /* LID 9, BOOL, kind 8, attribute bit 1 */
+                           "02000400"                              /* optimized byte 2, standard byte 4 */
+                           "0000"
+                           "a2a2",
+                           reply);
+    s7commplus_type_root root = {"DB1", 0x8a0e0001u, 0x92000001u};
+    s7commplus_variable *variables;
+    size_t count;
+    s7cp_typeinfo_node_limit = 4000000u;
+    CHECK(s7commplus_build_variables(reply, size, &root, 1, &variables, &count) == S7COMMPLUS_OK);
+    if (count == 1) {
+        CHECK(variables[0].opt_bitoffset == 5);
+        CHECK(variables[0].nonopt_bitoffset == 3);
+    } else {
+        CHECK(count == 1);
+    }
+    if (count) s7commplus_variables_free(variables, count);
+}
+
 /* A type whose member is a struct of the type itself: the walk must stop. */
 static void test_cycle(void) {
     uint8_t reply[128];
@@ -209,6 +238,7 @@ int main(void) {
     test_captured();
     test_modification_times();
     test_cycle();
+    test_top_level_bool();
     test_program_objects();
     if (failures != 0) {
         fprintf(stderr, "%d failures\n", failures);

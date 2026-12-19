@@ -64,19 +64,49 @@ static long firmware_number(const uint8_t *field, size_t size) {
     return major * 100 + minor;
 }
 
-static int has_upper_infix(const char *text, size_t size, const char *needle) {
-    size_t length = strlen(needle);
-    for (size_t index = 0; index + length <= size; index++) {
-        size_t matched = 0;
-        while (matched < length) {
-            char c = text[index + matched];
-            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-            if (c != needle[matched]) break;
-            matched++;
-        }
-        if (matched == length) return 1;
+static uint8_t upper(uint8_t c) { return (c >= 'a' && c <= 'z') ? (uint8_t)(c - 'a' + 'A') : c; }
+static int is_letter(uint8_t c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
+/* Whether field[at..] starts with the upper-case ASCII prefix in any case; moves at past it. */
+static int skip_prefix(const uint8_t *field, size_t size, size_t *at, const char *prefix) {
+    size_t length = strlen(prefix);
+    if (*at + length > size) return 0;
+    for (size_t i = 0; i < length; i++) {
+        if (upper(field[*at + i]) != (uint8_t)prefix[i]) return 0;
     }
-    return 0;
+    *at += length;
+    return 1;
+}
+
+/* The series of a SIPLUS RAIL order number ("6AG2 214-..."): the 2 or 5 that starts the three
+ * digits after 6AG2, as s7commplus's _SIPLUS_RAIL_MODEL_NUMBER reads it; 0 otherwise. */
+static int siplus_rail_series(const uint8_t *field, size_t size) {
+    size_t at = 0;
+    while (at < size && is_space(field[at])) at++;
+    if (!skip_prefix(field, size, &at, "6AG2")) return 0;
+    while (at < size && is_space(field[at])) at++;
+    if (at + 3 > size || (field[at] != '2' && field[at] != '5') || !is_digit(field[at + 1]) || !is_digit(field[at + 2]))
+        return 0;
+    return field[at];
+}
+
+/* An S7-1200 G2 order number, as s7commplus's _S7_1200_G2_ORDER_NUMBER matches it: an S7-1200
+ * number (21x) whose second group has a 5 in its fourth place ("6ES7 214-1AH50-0XB0",
+ * "6ES7 216-1AL51-0XB0", "6AG1 214-1AF50-2XB0"). */
+static int is_s7_1200_g2(const uint8_t *field, size_t size) {
+    size_t at = 0;
+    while (at < size && is_space(field[at])) at++;
+    if (at >= size || field[at] != '6') return 0;
+    at++;
+    if (!skip_prefix(field, size, &at, "ES7")) {
+        if (!skip_prefix(field, size, &at, "AG") || at >= size || !is_digit(field[at])) return 0;
+        at++;
+    }
+    while (at < size && is_space(field[at])) at++;
+    if (at + 10 > size) return 0;
+    const uint8_t *p = field + at;
+    return p[0] == '2' && p[1] == '1' && is_digit(p[2]) && p[3] == '-' && is_digit(p[4]) && is_letter(p[5]) &&
+           is_letter(p[6]) && p[7] == '5' && is_digit(p[8]) && p[9] == '-';
 }
 
 s7commplus_legitimation_mode s7commplus_decide_legitimation_mode(const char *device, size_t size) {
@@ -93,25 +123,27 @@ s7commplus_legitimation_mode s7commplus_decide_legitimation_mode(const char *dev
     for (const uint8_t *p = last; p < end; p++) {
         if (*p == ';') last = p + 1;
     }
-    int series = model_series(model, (size_t)(second - model));
-    /* A SINUMERIK ONE NCU (6FC5 5xx or 6FC5 317) counts as an S7-1500. */
     size_t model_size = (size_t)(second - model);
-    if (model_size >= 4 && (model[0] == '6') && (model[1] == 'F' || model[1] == 'f') &&
-        (model[2] == 'C' || model[2] == 'c') && model[3] == '5') {
-        size_t at = 4;
+    /* A SINUMERIK ONE NCU (6FC5 5xx or 6FC5 317) counts as an S7-1500; a SIPLUS RAIL number
+     * (6AG2 ...) has its series after 6AG2; anything else the last model number's. */
+    int series = 0;
+    size_t at = 0;
+    if (skip_prefix(model, model_size, &at, "6FC5")) {
         while (at < model_size && is_space(model[at])) at++;
         if (at + 3 <= model_size && ((model[at] == '5' && is_digit(model[at + 1]) && is_digit(model[at + 2])) ||
                                      (model[at] == '3' && model[at + 1] == '1' && model[at + 2] == '7'))) {
             series = '5';
         }
     }
+    if (series == 0) series = siplus_rail_series(model, model_size);
+    if (series == 0) series = model_series(model, model_size);
     long firmware = firmware_number(last, (size_t)(end - last));
     if (series == 0 || firmware < 0) return S7COMMPLUS_LEGITIMATION_NONE;
     if (series == '5') {
         if (firmware < 209) return S7COMMPLUS_LEGITIMATION_NONE;
         return firmware < 301 ? S7COMMPLUS_LEGITIMATION_LEGACY : S7COMMPLUS_LEGITIMATION_NEW;
     }
-    if (series == '2' && has_upper_infix(device, size, "50-0XB0")) return S7COMMPLUS_LEGITIMATION_NEW;
+    if (series == '2' && is_s7_1200_g2(model, model_size)) return S7COMMPLUS_LEGITIMATION_NEW;
     if (series == '2') {
         if (firmware < 403) return S7COMMPLUS_LEGITIMATION_NONE;
         return firmware < 407 ? S7COMMPLUS_LEGITIMATION_LEGACY : S7COMMPLUS_LEGITIMATION_NEW;

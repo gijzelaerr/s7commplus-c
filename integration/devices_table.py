@@ -5,8 +5,9 @@ tests/data/device_answers.h with s7commplus's answers for every entry and some d
     python integration/devices_table.py --check  # fail when either differs (CI)
 
 The table maps Siemens order numbers of S7-1200/1500 controllers to module names. s7commplus
-transcribed it by hand from TIA Portal's device catalog; it is not independently checkable
-and not verified against a live PLC, except 6ES7 512-1SM03-0AB0 (a CPU 1512SP F-1 PN, FW V4.1).
+checks it against an export of TIA Portal V21.1's device catalog (tests/fixtures/tia_catalog/
+there); it is not verified against a live PLC, except 6ES7 512-1SM03-0AB0 (a CPU 1512SP F-1 PN,
+FW V4.1).
 """
 
 from __future__ import annotations

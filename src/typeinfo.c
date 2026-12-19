@@ -552,8 +552,12 @@ static void emit(walker *w, const s7commplus_vartype *vte, const offset_info *oi
     }
     unsigned attribute_bit = vte->attribute_flags & 7u;
     if (vte->softdatatype == SDT_BOOL) {
-        v->opt_bitoffset = attribute_bit;
-        v->nonopt_bitoffset = (vte->bitoffset_flags & 0x08) ? (uint32_t)((vte->bitoffset_flags & 0x70) >> 4) : attribute_bit;
+        /* A top-level member (POffsetInfoType 8) keeps both bits in the BitoffsetinfoFlags
+         * (S7-1500, FW V2.9; s7commplus #310); a struct member keeps its bit in the AttributeFlags. */
+        int top_level = ((vte->attribute_flags >> 12) & 0x0f) == 8;
+        v->opt_bitoffset = top_level ? (uint32_t)(vte->bitoffset_flags & 7u) : attribute_bit;
+        v->nonopt_bitoffset = top_level || (vte->bitoffset_flags & 0x08) ? (uint32_t)((vte->bitoffset_flags & 0x70) >> 4)
+                                                                          : attribute_bit;
     } else if (vte->softdatatype == SDT_BBOOL) {
         v->opt_bitoffset = vte->bitoffset_flags & 7u;
     }
@@ -885,14 +889,11 @@ void s7commplus_program_objects_free(s7commplus_program_object *objects, size_t 
     free(objects);
 }
 
-/* A block name: UTF-16BE when it holds a zero byte, else one byte per character
- * (latin-1), with trailing NULs removed. */
+/* A block name, as codec.decode_object_name reads it. */
 static char *object_name(const uint8_t *value, size_t size) {
     s7cp_buf text;
     s7cp_buf_init(&text);
-    if (memchr(value, 0, size) != NULL) s7cp_utf8_from_utf16be(&text, value, size);
-    else s7cp_utf8_from_latin1(&text, value, size);
-    while (text.size > 0 && text.data[text.size - 1] == 0) text.size--;
+    s7cp_utf8_from_object_name(&text, value, size);
     char *name = text.failed ? NULL : copy_string(&text);
     s7cp_buf_free(&text);
     return name;

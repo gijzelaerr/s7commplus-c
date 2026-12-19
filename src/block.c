@@ -436,15 +436,9 @@ s7commplus_status s7commplus_parse_block_properties(const uint8_t *reply, size_t
     }
     static const uint8_t WSTRING[] = {S7COMMPLUS_DT_WSTRING};
     if (scalar_value(reply, size, FOUND(ID_OBJECT_VARIABLE_TYPE_NAME), WSTRING, 1, &scratch)) {
-        /* as the program-object list reads it: a NUL byte means UTF-16 */
         s7cp_buf text;
         s7cp_buf_init(&text);
-        if (scratch.size > 0 && memchr(scratch.data, 0, scratch.size) != NULL) {
-            s7cp_utf8_from_utf16be(&text, scratch.data, scratch.size);
-        } else {
-            s7cp_utf8_lossy(&text, scratch.data, scratch.size);
-        }
-        while (text.size > 0 && text.data[text.size - 1] == 0) text.size--;
+        s7cp_utf8_from_object_name(&text, scratch.data, scratch.size);
         p->name = text.failed ? NULL : take(&text);
         s7cp_buf_free(&text);
         if (p->name == NULL) status = S7COMMPLUS_ERR_NO_MEMORY;
