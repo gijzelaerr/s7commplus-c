@@ -2101,7 +2101,7 @@ static s7commplus_status explore_block(s7commplus_client *client, uint32_t rid, 
 
 static int block_class(s7commplus_block_type type, uint32_t class_id) {
     switch (type) {
-    case S7COMMPLUS_BLOCK_DB: return class_id == 2574u;
+    case S7COMMPLUS_BLOCK_DB: return class_id == 2574u || class_id == 4600u;
     case S7COMMPLUS_BLOCK_FB: return class_id == 2578u;
     case S7COMMPLUS_BLOCK_FC: return class_id == 2579u;
     case S7COMMPLUS_BLOCK_OB: return class_id == 2640u || class_id == 2647u;
@@ -2188,11 +2188,14 @@ s7commplus_status s7commplus_get_comments(s7commplus_client *client, size_t max_
 /* --- The program and its tags --- */
 
 #define ID_DB_CLASS 2574u
+/* A technology object's data block, such as a SpeedAxis (DB 333 of a CPU 1512SP F-1 PN FW V4.1.6;
+   s7commplus Ids.TECHNOLOGY_OBJECT_CLASS_RID). */
+#define ID_TECHNOLOGY_OBJECT_CLASS 4600u
 #define ID_BLOCK_BLOCK_NUMBER 2521u
 #define ID_OMS_TYPE_INFO_CONTAINER 537u
 
 int s7commplus_program_object_is_datablock(const s7commplus_program_object *object) {
-    return object->class_id == ID_DB_CLASS && (object->rid >> 16) == 0x8a0eu;
+    return (object->class_id == ID_DB_CLASS || object->class_id == ID_TECHNOLOGY_OBJECT_CLASS) && (object->rid >> 16) == 0x8a0eu;
 }
 
 uint32_t s7commplus_program_object_number(const s7commplus_program_object *object) {

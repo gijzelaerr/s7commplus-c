@@ -232,7 +232,7 @@ void s7commplus_free(void *memory);
 /** An object of the PLC program: a block, a UDT or an object that holds them. */
 typedef struct s7commplus_program_object {
     uint32_t rid;      /**< RelationId, e.g. 0x8A0E0001 for DB 1 */
-    uint32_t class_id; /**< 2574 for a data block */
+    uint32_t class_id; /**< 2574 for a data block, 4600 for a technology object's data block */
     char *name;        /**< UTF-8, "" when the PLC sent none */
     int has_block_number;
     uint32_t block_number;
