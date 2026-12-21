@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "s7commplus/block.h"
+#include "s7commplus/client.h"
 #include "xml.h"
 
 static int failures = 0;
@@ -103,6 +104,24 @@ static void test_partial_and_kinds(void) {
     CHECK(p.db_kind == S7COMMPLUS_DB_KIND_INSTANCE && strcmp(s7commplus_db_kind_name(p.db_kind), "instance") == 0);
     s7commplus_block_properties_free(&p);
     CHECK(strcmp(s7commplus_language_tag(3082), "es-ES") == 0 && s7commplus_language_tag(1) == NULL);
+
+    /* The SpeedAxis of a CPU 1512SP F-1 PN FW V4.1.6: DB 333, ClassId 4600 (VLQ a378), type info
+     * 0x02040035 (lab, 2026-12-17); an F-runtime instance DB has type info 0x0205xxxx. */
+    size = from_hex("00a18a0e014da3780000a3bd19001202040035a2", reply);
+    CHECK(s7commplus_parse_block_properties(reply, size, 0x8a0e014du, &p) == S7COMMPLUS_OK);
+    CHECK(p.block_type != NULL && strcmp(p.block_type, "DB") == 0 && p.db_kind == S7COMMPLUS_DB_KIND_TECHNOLOGY_OBJECT &&
+          strcmp(s7commplus_db_kind_name(p.db_kind), "technology_object") == 0);
+    s7commplus_block_properties_free(&p);
+    size = from_hex("00a18a0e7530940e0000a3bd19001202050087a2", reply);
+    CHECK(s7commplus_parse_block_properties(reply, size, 0x8a0e7530u, &p) == S7COMMPLUS_OK);
+    CHECK(p.db_kind == S7COMMPLUS_DB_KIND_INSTANCE);
+    s7commplus_block_properties_free(&p);
+    s7commplus_program_object axis = {0};
+    axis.rid = 0x8a0e014du;
+    axis.class_id = 4600u;
+    CHECK(s7commplus_program_object_is_datablock(&axis) && s7commplus_program_object_number(&axis) == 333);
+    axis.rid = 0x02040035u;
+    CHECK(!s7commplus_program_object_is_datablock(&axis));
 }
 
 static void test_xml(void) {

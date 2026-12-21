@@ -43,7 +43,7 @@ const size_t s7commplus_block_property_attribute_count =
 static const struct {
     uint32_t class_id;
     const char *type;
-} BLOCK_CLASSES[] = {{2574u, "DB"}, {2578u, "FB"}, {2579u, "FC"}, {2640u, "OB"}, {2647u, "OB"}};
+} BLOCK_CLASSES[] = {{2574u, "DB"}, {4600u, "DB"}, {2578u, "FB"}, {2579u, "FC"}, {2640u, "OB"}, {2647u, "OB"}};
 
 /* Microsoft's [MS-LCID], the languages a TIA project is most likely to use. */
 static const struct {
@@ -91,6 +91,7 @@ const char *s7commplus_db_kind_name(s7commplus_db_kind kind) {
     case S7COMMPLUS_DB_KIND_INSTANCE: return "instance";
     case S7COMMPLUS_DB_KIND_UDT: return "udt";
     case S7COMMPLUS_DB_KIND_UNKNOWN: return "unknown";
+    case S7COMMPLUS_DB_KIND_TECHNOLOGY_OBJECT: return "technology_object";
     case S7COMMPLUS_DB_KIND_NONE: break;
     }
     return NULL;
@@ -407,13 +408,16 @@ static s7commplus_db_kind datablock_kind(const s7cp_xml_node *datablock, int has
         if (strcmp(type, "SharedDB") == 0) return S7COMMPLUS_DB_KIND_GLOBAL;
         if (of != NULL && strcmp(type, "IDBofFB") == 0 && strcmp(of, "FB") == 0) return S7COMMPLUS_DB_KIND_INSTANCE;
         if (of != NULL && strcmp(type, "DBOfType") == 0 && strcmp(of, "UDT") == 0) return S7COMMPLUS_DB_KIND_UDT;
+        if (of != NULL && strcmp(type, "IDBofFBT") == 0 && strcmp(of, "FBT") == 0) return S7COMMPLUS_DB_KIND_TECHNOLOGY_OBJECT;
         return S7COMMPLUS_DB_KIND_UNKNOWN;
     }
     if (!has_rid) return S7COMMPLUS_DB_KIND_UNKNOWN;
     uint32_t area = rid >> 16;
     if (area == 0x9200u && has_number && (rid & 0xffffu) == number) return S7COMMPLUS_DB_KIND_GLOBAL;
-    if (area == 0x9300u) return S7COMMPLUS_DB_KIND_INSTANCE;
+    /* 0x0205: instance DBs of system FBs, such as the F-runtime's (one PLC) */
+    if (area == 0x9300u || area == 0x0205u) return S7COMMPLUS_DB_KIND_INSTANCE;
     if (area == 0x91fdu || area == 0x91ffu) return S7COMMPLUS_DB_KIND_UDT;
+    if (area == 0x0204u) return S7COMMPLUS_DB_KIND_TECHNOLOGY_OBJECT; /* a SpeedAxis, the only one seen */
     return S7COMMPLUS_DB_KIND_UNKNOWN;
 }
 

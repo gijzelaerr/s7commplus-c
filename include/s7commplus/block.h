@@ -35,7 +35,8 @@ typedef enum s7commplus_db_kind {
     S7COMMPLUS_DB_KIND_GLOBAL,   /**< a global data block (TIA's "SharedDB") */
     S7COMMPLUS_DB_KIND_INSTANCE, /**< the instance data block of a function block */
     S7COMMPLUS_DB_KIND_UDT,      /**< typed with a PLC data type */
-    S7COMMPLUS_DB_KIND_UNKNOWN   /**< a kind not seen before, or the PLC did not say */
+    S7COMMPLUS_DB_KIND_UNKNOWN,  /**< a kind not seen before, or the PLC did not say */
+    S7COMMPLUS_DB_KIND_TECHNOLOGY_OBJECT /**< the data block of a technology object, such as a SpeedAxis */
 } s7commplus_db_kind;
 
 /** A text in one project language. */
@@ -111,7 +112,7 @@ s7commplus_status s7commplus_block_properties_by_name(s7commplus_client *client,
 const char *s7commplus_language_tag(uint32_t lcid);
 /** The name of a block language code ("DB" for 5, "SCL" for 4), or NULL for an unknown code. */
 const char *s7commplus_block_language_name(uint32_t code);
-/** "global", "instance", "udt", "unknown" or NULL for S7COMMPLUS_DB_KIND_NONE. */
+/** "global", "instance", "udt", "unknown", "technology_object" or NULL for S7COMMPLUS_DB_KIND_NONE. */
 const char *s7commplus_db_kind_name(s7commplus_db_kind kind);
 
 #ifdef __cplusplus
