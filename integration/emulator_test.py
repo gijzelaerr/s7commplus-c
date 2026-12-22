@@ -1027,6 +1027,23 @@ class UnnamedKeyServer(SessionKeyServer):
         return super()._handle_set_multi_variables(seq_num, session_id, request_data)  # type: ignore[no-any-return]
 
 
+class BlobKeyServer(UnnamedKeyServer):
+    """A CPU 1215C (6ES7 215-1HG40-0XB0) on FW V4.0: its CreateObject names no public key, and it
+    verifies frames with the key inside the SecurityKey blob instead of the one derived from it
+    (gijzelaerr/s7commplus-python#335). It is only tested with the V2 ObjectQualifier in the session
+    setup, so this emulator refuses the V1 one."""
+
+    @staticmethod
+    def _build_server_session_version_struct() -> bytes:
+        return SessionKeyServer._build_server_session_version_struct().replace(  # type: ignore[no-any-return]
+            b"1;6ES7 215-1AG40-0XB0 ;V4.2", b"1;6ES7 215-1HG40-0XB0 ;V4.0"
+        )
+
+    def _is_valid_session_key_setup(self, request_data: bytes) -> bool:
+        v2_qualifier = bytes.fromhex("896b0004") + bytes(6)
+        return request_data.endswith(v2_qualifier) and super()._is_valid_session_key_setup(request_data)
+
+
 def session_key_server(fingerprint: str, family_only: bool = False, **options: object) -> Server:
     server_class = FamilyOnlyServer if family_only else SessionKeyServer
     server = server_class(
@@ -1130,6 +1147,18 @@ def case_session_key() -> None:
     try:
         info = run(server.port, "info", tls=KEY2_FLAGS)
         assert info[-2:] == ["session-key", "00:181B7B0847D11694"], info
+        run(server.port, "write", "2", "0", "0a0b", tls=KEY2_FLAGS)
+        assert run(server.port, "read", "2", "0", "2", tls=KEY2_FLAGS) == ["0a0b"]
+    finally:
+        server.stop()
+
+    # An S7-1200 on FW V4.0: no key, and the key inside the blob signs the frames.
+    server = BlobKeyServer(public_key_fingerprint="01:BD426B091F08731A", session_challenge=CHALLENGE, session_key=KEY2)
+    server.register_raw_db(2, bytearray(16))
+    server.start(host="127.0.0.1", port=0)
+    try:
+        info = run(server.port, "info", tls=KEY2_FLAGS)
+        assert info[-2:] == ["session-key", "01:BD426B091F08731A"], info
         run(server.port, "write", "2", "0", "0a0b", tls=KEY2_FLAGS)
         assert run(server.port, "read", "2", "0", "2", tls=KEY2_FLAGS) == ["0a0b"]
     finally:

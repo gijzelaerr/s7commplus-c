@@ -137,7 +137,8 @@ static void check_line(const char *kind, field *f, size_t n) {
         s7cp_buf_init(&out);
         s7cp_encode_security_key(&security_key, family, public_key, f[3].bytes, f[2].bytes, f[2].size);
         CHECK(buf_equal(&security_key, &f[5]));
-        s7cp_encode_keyed_session_setup(&out, session_id, f[4].bytes, f[4].size, security_key.data, security_key.size);
+        s7cp_encode_keyed_session_setup(&out, session_id, f[4].bytes, f[4].size, security_key.data, security_key.size,
+                                        0);
         CHECK(buf_equal(&out, &f[6]));
         s7cp_buf_clear(&out);
         s7cp_encode_session_activation(&out, session_id, 3);

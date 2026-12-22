@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An S7-1200 that names no public key, as a CPU 1215C on FW V4.0 (6ES7 215-1HG40-0XB0) does, now
+  connects: the client tries the bundled S7-1200 keys and signs with the key inside the SecurityKey
+  blob, as s7commplus does (gijzelaerr/s7commplus-python#335). Checked against an emulator, not
+  yet on that CPU with this client.
 - Password legitimation picks the new exchange for every S7-1200 G2, not only the order numbers
   ending in `50-0XB0`: the CPU 1216C/1217C G2 (`51-0XB0`) and every SIPLUS G2 got none at V4.2,
   so no password was sent. SIPLUS RAIL (`6AG2 ...`) order numbers are read too, as
