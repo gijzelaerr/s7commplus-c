@@ -141,7 +141,7 @@ void s7cp_append_plcsim_session_version(s7cp_buf *out, const uint8_t *raw, size_
 
 void s7cp_encode_keyed_session_setup(s7cp_buf *out, uint32_t session_id, const uint8_t *session_version,
                                      size_t session_version_size, const uint8_t *security_key,
-                                     size_t security_key_size) {
+                                     size_t security_key_size, int v2_qualifier) {
     s7cp_buf_u32(out, session_id);
     s7cp_buf_vlq_u32(out, 2); /* item count */
     s7cp_buf_vlq_u32(out, 2); /* address count */
@@ -152,7 +152,8 @@ void s7cp_encode_keyed_session_setup(s7cp_buf *out, uint32_t session_id, const u
     s7cp_buf_vlq_u32(out, 2);
     s7cp_append_session_version_without_device(out, session_version, session_version_size);
     s7cp_buf_u8(out, 0x00);
-    fixed_qualifier(out, 0);
+    if (v2_qualifier) s7cp_encode_object_qualifier(out, S7CP_V2);
+    else fixed_qualifier(out, 0);
     s7cp_buf_u32(out, 0);
 }
 

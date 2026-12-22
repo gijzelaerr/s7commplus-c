@@ -27,10 +27,11 @@ void s7cp_encode_security_key(s7cp_buf *out, int family, const uint8_t *public_k
  * element the walk cannot size are copied as they are. */
 void s7cp_append_plcsim_session_version(s7cp_buf *out, const uint8_t *raw, size_t size);
 /* The session setup payload that writes the SecurityKey (1830) and echoes the
- * ServerSessionVersion (306). */
+ * ServerSessionVersion (306). `v2_qualifier` ends it with the V2 ObjectQualifier, as TIA
+ * Portal does for a CPU 1215C on FW V4.0. */
 void s7cp_encode_keyed_session_setup(s7cp_buf *out, uint32_t session_id, const uint8_t *session_version,
                                      size_t session_version_size, const uint8_t *security_key,
-                                     size_t security_key_size);
+                                     size_t security_key_size, int v2_qualifier);
 /* The SetVariable of address 323 that activates the session (S7-1500). */
 void s7cp_encode_session_activation(s7cp_buf *out, uint32_t session_id, uint16_t sequence);
 /* The GetVarSubStreamed of the legitimation challenge (303) and its IntegrityId tail. */

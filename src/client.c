@@ -134,6 +134,10 @@ struct s7commplus_client {
     int session_key_active;
     uint8_t session_key[S7CP_SESSION_KEY_SIZE];
     int key_family;
+    /* The key inside the SecurityKey blob signs the V3 frames, not the one derived from it: on an
+     * S7-1200 that names no public key. A CPU 1215C (6ES7 215-1HG40-0XB0) on FW V4.0 resets the
+     * connection on the derived key (gijzelaerr/s7commplus-python#335); the only CPU seen to do so. */
+    int blob_key_signs;
     uint8_t public_key[S7CP_PUBLIC_KEY_MAX_SIZE];
     char key_fingerprint[20];
     int64_t session_key_since_ms;
@@ -351,6 +355,7 @@ static void reset_session(s7commplus_client *client) {
     s7cp_wipe(client->session_key, sizeof client->session_key);
     client->session_key_active = 0;
     client->key_family = 0;
+    client->blob_key_signs = 0;
     client->key_fingerprint[0] = '\0';
     client->renewing = 0;
     client->pre_legitimized = 0;
@@ -730,16 +735,20 @@ static s7commplus_status handshake_exchange(s7commplus_client *client, uint8_t v
 
 /* --- The V1 SessionKey --- */
 
-/* Whether a device string names an S7-1500: an order number 6ES7 51x- or 6AG1 51x-. */
-static int names_s7_1500(const char *device) {
-    static const char *const prefixes[2] = {"6ES7 51", "6AG1 51"};
+/* Whether a device string has an order number 6ES7 or 6AG1 that starts with `series` (two
+ * digits), a digit and a dash. */
+static int names_series(const char *device, const char *series) {
+    static const char *const prefixes[2] = {"6ES7 ", "6AG1 "};
     for (int p = 0; p < 2; p++) {
         for (const char *at = strstr(device, prefixes[p]); at != NULL; at = strstr(at + 1, prefixes[p])) {
-            if (at[7] >= '0' && at[7] <= '9' && at[8] == '-') return 1;
+            if (strncmp(at + 5, series, 2) == 0 && at[7] >= '0' && at[7] <= '9' && at[8] == '-') return 1;
         }
     }
     return 0;
 }
+
+static int names_s7_1500(const char *device) { return names_series(device, "51"); }
+static int names_s7_1200(const char *device) { return names_series(device, "21"); }
 
 /* A random P-256 scalar in 1..order-1 (redrawn while out of range; P(out) < 2^-32). */
 static int random_p256_scalar(uint8_t scalar[32]) {
@@ -781,6 +790,7 @@ static s7commplus_status build_security_key(s7commplus_client *client, const uin
             status = s7cp_build_security_key_blob(client->key_family, client->public_key, challenge, challenge_size,
                                                   &draws, blob, session_key);
         }
+        if (status == S7COMMPLUS_OK && client->blob_key_signs) memcpy(session_key, draws.key2, S7CP_SESSION_KEY_SIZE);
         s7cp_wipe(&draws, sizeof draws);
     }
     if (status != S7COMMPLUS_OK) return fail(client, S7COMMPLUS_ERR_PROTOCOL, "cannot build the SessionKey blob");
@@ -1130,7 +1140,12 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
 
     /* A V1 PLC without TLS that sends a challenge wants the SessionKey handshake. */
     if (challenge_size > 0) {
+        client->blob_key_signs = 0;
         if (advertised[0] == '\0' && names_s7_1500(client->device)) memcpy(advertised, "00", 3);
+        if (advertised[0] == '\0' && names_s7_1200(client->device)) {
+            memcpy(advertised, "01", 3);
+            client->blob_key_signs = 1;
+        }
         status = choose_public_key(client, advertised, options->session_key_fingerprint);
         if (status != S7COMMPLUS_OK) goto done;
         status = build_security_key(client, challenge, challenge_size, &security_key, pending_key);
@@ -1151,12 +1166,13 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
                 s7cp_buf_init(&echo);
                 s7cp_append_plcsim_session_version(&echo, client->session_version, client->session_version_size);
                 s7cp_encode_keyed_session_setup(&data, client->session_id, echo.data, echo.size, security_key.data,
-                                                security_key.size);
+                                                security_key.size, 0);
                 if (echo.failed) data.failed = 1;
                 s7cp_buf_free(&echo);
             } else {
                 s7cp_encode_keyed_session_setup(&data, client->session_id, client->session_version,
-                                                client->session_version_size, security_key.data, security_key.size);
+                                                client->session_version_size, security_key.data, security_key.size,
+                                                client->blob_key_signs);
             }
             client->awaiting_key_setup = 1;
             client->key_setup_sent = 1;
