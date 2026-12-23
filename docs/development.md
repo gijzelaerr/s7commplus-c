@@ -64,7 +64,7 @@ in `docs/`. CI builds it on every pull request.
 
 1. Update `project(... VERSION ...)` in `CMakeLists.txt` and add a section to
    `CHANGELOG.md`.
-2. Tag the commit `vX.Y.Z` and push the tag.
+2. Tag the commit `vX.Y.Z` and push the tag, or publish a GitHub release with that tag.
 
 The `release` workflow then builds and tests on Linux, macOS and Windows and publishes a
 GitHub release with the source archive and the `s7commplus-cli` binaries. It checks that

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-23)
 
 - An S7-1200 that names no public key, as a CPU 1215C on FW V4.0 (6ES7 215-1HG40-0XB0) does, now
   connects: the client tries the bundled S7-1200 keys and signs with the key inside the SecurityKey
@@ -37,6 +37,12 @@
   reply carries them. `s7commplus_block_text` gains `lcid`, `raw` and `raw_size`. Both
   structs grew: rebuild code that uses them (ABI change).
 - The emulator tests run against s7commplus-python master (cc507c0).
+- Browsing, `s7commplus_list_datablocks` and `s7commplus_program_object_is_datablock` include
+  technology-object data blocks (ClassId 4600), such as a SpeedAxis. New:
+  `S7COMMPLUS_DB_KIND_TECHNOLOGY_OBJECT`.
+- Fixed: when two lost subscriptions had the same old id, which can happen after a second
+  reconnect, only one of them was recreated and the other was silently forgotten.
+- The conformance corpus is that of s7commplus-lean v0.3.0.
 
 ## 0.1.0 (2026-12-15)
 

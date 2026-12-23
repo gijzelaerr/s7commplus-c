@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21...3.31)
 project(s7commplus
-  VERSION 0.1.0
+  VERSION 0.2.0
   DESCRIPTION "An unofficial S7CommPlus client for Siemens S7-1200 and S7-1500 PLCs"
   HOMEPAGE_URL "https://github.com/gijzelaerr/s7commplus-c"
   LANGUAGES C)
