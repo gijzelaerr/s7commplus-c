@@ -279,16 +279,9 @@ static void forget_lost(s7commplus_client *client) {
     client->lost_count = 0;
 }
 
-/* Remember a subscription of an ended session (taking its spec); one with the same id is replaced. */
+/* Remember a subscription of an ended session, taking its spec. Ids are per session: one still waiting
+ * from an earlier session can have the same id, so the list is not keyed by it. */
 static void keep_lost(s7commplus_client *client, subscription_spec *spec) {
-    for (size_t index = 0; index < client->lost_count; index++) {
-        if (client->lost[index].id == spec->id) {
-            spec_free(&client->lost[index]);
-            client->lost[index] = *spec;
-            memset(spec, 0, sizeof *spec);
-            return;
-        }
-    }
     subscription_spec *grown = realloc(client->lost, (client->lost_count + 1) * sizeof *grown);
     if (grown == NULL) {
         spec_free(spec);

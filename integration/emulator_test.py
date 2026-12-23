@@ -652,6 +652,29 @@ def check_resubscribe(port: int, db: object, flags: list[str] | None = None) -> 
     assert "auto-reconnect does not rebuild" in errors, errors
 
 
+def check_lost_twice(server: Server, db: object) -> None:
+    """A subscription still waiting to be restored outlives a second lost session, also when the
+    PLC gave the subscription lost with it the same id: ids start again with every session."""
+    getattr(db, "write")(0, b"\x00\x05\x00\x09")
+    session = Session(server.port)
+    try:
+        old = session.send("subscribe --cycle 20 8A0E0001.2=7")[0]
+        assert session.send("reconnect") == ["generation 1"]
+        # The emulator counts its object ids up across sessions; a PLC does not.
+        setattr(server, "_next_object_id", int(old))
+        assert session.send("subscribe --cycle 20 8A0E0001.3=8") == [old]
+        assert session.send("reconnect") == ["generation 2"]
+        assert session.send("lost") == [f"2 {old} {old}"]
+        restored = session.send("resubscribe")[0].split()
+        assert restored[0] == "2", restored
+        values = {}
+        for entry in restored[1:]:
+            values.update(notification(session.send(f"receive {entry.split('=')[1]} 3000")[0])[2])
+        assert values == {7: "0005", 8: "0009"}, values
+    finally:
+        session.close()
+
+
 def case_reconnect() -> None:
     server = make_server(rst_after_symbolic_read=True)
     server.start(host="127.0.0.1", port=0)
@@ -665,6 +688,13 @@ def case_reconnect() -> None:
     server.start(host="127.0.0.1", port=0)
     try:
         check_resubscribe(server.port, db)
+    finally:
+        server.stop()
+    server = Server()
+    db = server.register_symbolic_db(1, bytearray(16), 0x90000001, b"", {(2,): ("Int", 0, 0), (3,): ("Int", 2, 0)})
+    server.start(host="127.0.0.1", port=0)
+    try:
+        check_lost_twice(server, db)
     finally:
         server.stop()
     # A SessionKey session: the new session derives its key with the same key2 again.
