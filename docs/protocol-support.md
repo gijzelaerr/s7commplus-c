@@ -55,4 +55,4 @@ this library with it.
   (`integration/comments_test.py`), and against the emulator.
 - Alarms are tested against captured and reference-built frames, because the emulator
   refuses alarm subscriptions.
-- **Not yet tested against a real PLC.** Use an isolated, non-safety-critical controller.
+- **Real S7-1200 and S7-1500 CPUs have been tested with reads only.** Use an isolated, non-safety-critical controller.
