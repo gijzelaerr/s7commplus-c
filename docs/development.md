@@ -69,3 +69,15 @@ in `docs/`. CI builds it on every pull request.
 The `release` workflow then builds and tests on Linux, macOS and Windows and publishes a
 GitHub release with the source archive and the `s7commplus-cli` binaries. It checks that
 the tag matches the CMake version and needs no secrets.
+
+## Stress test
+
+`integration/stress.py` puts the client behind a proxy that delays, drops, repeats and damages the replies of the
+s7commplus emulator, and checks that it never hangs, crashes or returns data of the wrong size, and that it recovers
+(CI runs it once a week, not on pull requests). `--session` is `plain`, `sessionkey` or `tls`:
+
+```console
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target s7commplus-stress
+python integration/stress.py --session tls -- build/s7commplus-stress
+```
