@@ -254,6 +254,10 @@ s7commplus_status s7cp_transport_connect(s7cp_transport *transport, const char *
             if (ready > 0 && getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&socket_error, &length) == 0 && socket_error == 0) {
                 int one = 1;
                 setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+#ifdef SO_NOSIGPIPE
+                /* macOS: a write after the PLC reset the connection fails instead of raising SIGPIPE. */
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&one, sizeof one);
+#endif
                 transport->fd = fd;
                 status = S7COMMPLUS_OK;
                 break;

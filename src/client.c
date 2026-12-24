@@ -451,6 +451,12 @@ static s7commplus_status send_frame(s7commplus_client *client, const s7cp_buf *f
     return s7cp_transport_send(&client->transport, frame->data, frame->size, deadline);
 }
 
+/* Frame a request of this session: sealed with the SessionKey when it has one. */
+static void encode_request_frame(const s7commplus_client *client, s7cp_buf *frame, const s7cp_buf *data) {
+    if (client->session_key_active) s7cp_seal_v3(frame, client->session_key, data->data, data->size);
+    else s7cp_encode_frame(frame, client->protocol_version, data->data, data->size);
+}
+
 /* Make sure `rx` holds at least `needed` bytes. */
 static s7commplus_status fill(s7commplus_client *client, size_t needed, int64_t deadline) {
     while (client->rx.size < needed) {
@@ -647,8 +653,7 @@ static s7commplus_status request(s7commplus_client *client, uint16_t function, c
     s7commplus_status status = S7COMMPLUS_OK;
     if (data.size > 0xffff) status = fail(client, S7COMMPLUS_ERR_ARGUMENT, "request too large (%zu bytes)", data.size);
     if (status == S7COMMPLUS_OK) {
-        if (client->session_key_active) s7cp_seal_v3(&frame, client->session_key, data.data, data.size);
-        else s7cp_encode_frame(&frame, client->protocol_version, data.data, data.size);
+        encode_request_frame(client, &frame, &data);
         status = send_frame(client, &frame);
         if (status != S7COMMPLUS_OK) {
             failed(client, status, "sending a request");
@@ -1685,8 +1690,7 @@ static void close_session(s7commplus_client *client) {
         s7cp_buf_init(&data);
         s7cp_buf_init(&frame);
         s7cp_encode_delete_session(&data, client->session_id, client->sequence++);
-        if (client->session_key_active) s7cp_seal_v3(&frame, client->session_key, data.data, data.size);
-        else s7cp_encode_frame(&frame, client->protocol_version, data.data, data.size);
+        encode_request_frame(client, &frame, &data);
         int64_t saved = client->request_timeout_ms;
         client->request_timeout_ms = saved < 1000 ? (int)saved : 1000;
         if (send_frame(client, &frame) == S7COMMPLUS_OK) {
@@ -2648,7 +2652,7 @@ static s7commplus_status send_credit(s7commplus_client *client, uint32_t subscri
     } else {
         s7cp_buf_append(&data, payload.data, payload.size);
     }
-    s7cp_encode_frame(&frame, client->protocol_version, data.data, data.size);
+    encode_request_frame(client, &frame, &data);
     s7commplus_status status = data.failed || payload.failed ? S7COMMPLUS_ERR_NO_MEMORY : send_frame(client, &frame);
     s7cp_buf_free(&payload);
     s7cp_buf_free(&data);

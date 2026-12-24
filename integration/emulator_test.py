@@ -974,6 +974,15 @@ class SessionKeyServer(Server):
     word as a real CPU 1214C writes it (s7commplus-lean integration/sessionkey_emulator.py,
     s7commplus#136 and #151)."""
 
+    def _process_request(self, data: bytes, session_id: int, *args: Any, **kwargs: Any) -> Any:
+        # The emulator also takes unsealed requests in a SessionKey session; a PLC does not.
+        function = struct.unpack_from(">H", data, 7)[0]
+        if session_id != 0 and data[1] != ProtocolVersion.V3 and not (
+            function == FunctionCode.SET_MULTI_VARIABLES and self._is_session_setup_write(data[18:])
+        ):
+            raise ConnectionError(f"unsealed request 0x{function:04X} in a SessionKey session")
+        return super()._process_request(data, session_id, *args, **kwargs)
+
     @staticmethod
     def _build_server_session_version_struct() -> bytes:
         paom = b"1;6ES7 215-1AG40-0XB0 ;V4.2"

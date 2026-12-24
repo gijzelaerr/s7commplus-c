@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A subscription with a credit limit in a V1 SessionKey session (S7-1200/1500 without TLS) grants
+  more credit in a sealed frame. It was sent unsealed, so a PLC could stop notifying or close the
+  session when the first credits were used up.
+- macOS: writing to a connection the PLC has reset returns an error instead of ending the process
+  with SIGPIPE.
+
 ## 0.2.0 (2026-12-23)
 
 - An S7-1200 that names no public key, as a CPU 1215C on FW V4.0 (6ES7 215-1HG40-0XB0) does, now
