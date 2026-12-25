@@ -3,7 +3,7 @@
  *   s7commplus-cli [OPTIONS] HOST PORT COMMAND [ARGS...]
  *
  * Options: --version (print the version and exit), --tls, --auto-reconnect, --ca FILE, --cert FILE,
- *          --key FILE, --pin SHA256HEX, --timeout MS, --tsap NAME, --max-items N, --max-bytes N, --user NAME,
+ *          --key FILE, --pin SHA256HEX, --timeout MS, --tsap NAME, --max-items N, --max-bytes N, --max-parallel N, --user NAME,
  *          --session-key-fingerprint FF:HHHHHHHHHHHHHHHH (the public key of a V1 SessionKey PLC
  *          that names only its key family), --zlib-dicts DIR (the preset dictionaries for
  *          explore-xml), --test-key2 HEX (emulator tests only)
@@ -106,7 +106,7 @@
 
 static int usage(void) {
     fputs("usage: s7commplus-cli [--tls] [--auto-reconnect] [--ca FILE] [--cert FILE] [--key FILE] [--pin HEX] [--timeout MS]\n"
-          "                      [--tsap NAME] [--max-items N] [--max-bytes N] [--user NAME] [--zlib-dicts DIR]\n"
+          "                      [--tsap NAME] [--max-items N] [--max-bytes N] [--max-parallel N] [--user NAME] [--zlib-dicts DIR]\n"
           "                      HOST PORT COMMAND [ARGS...]\n",
           stderr);
     return 2;
@@ -976,7 +976,7 @@ static int run(s7commplus_client *client, int argc, char **argv) {
 int main(int argc, char **argv) {
     s7commplus_connect_options options;
     s7commplus_connect_options_init(&options);
-    size_t max_items = 50, max_bytes = 900;
+    size_t max_items = 50, max_bytes = 900, max_parallel = 8;
     uint8_t test_key2[24];
     int index = 1, ok = 1;
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
@@ -1003,6 +1003,7 @@ int main(int argc, char **argv) {
         else if (strcmp(option, "--timeout") == 0) options.timeout_ms = (int)number(value, &ok);
         else if (strcmp(option, "--max-items") == 0) max_items = (size_t)number(value, &ok);
         else if (strcmp(option, "--max-bytes") == 0) max_bytes = (size_t)number(value, &ok);
+        else if (strcmp(option, "--max-parallel") == 0) max_parallel = (size_t)number(value, &ok);
         else if (strcmp(option, "--user") == 0) options.username = value;
         else if (strcmp(option, "--session-key-fingerprint") == 0) options.session_key_fingerprint = value;
         else if (strcmp(option, "--zlib-dicts") == 0) {
@@ -1030,6 +1031,7 @@ int main(int argc, char **argv) {
     s7commplus_client *client = s7commplus_client_new();
     if (client == NULL) return 1;
     s7commplus_client_set_batch_limits(client, max_items, max_bytes);
+    s7commplus_client_set_max_parallel(client, max_parallel);
     s7commplus_status status = s7commplus_client_connect(client, &options);
     if (status != S7COMMPLUS_OK) {
         int code = failure(client, status);

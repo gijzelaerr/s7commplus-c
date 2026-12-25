@@ -24,6 +24,7 @@ so it stays out of the process list.
 | `--tsap NAME` | called TSAP (default `SIMATIC-ROOT-HMI`) |
 | `--user NAME` | UMAC user for the password |
 | `--max-items N`, `--max-bytes N` | batch limits for multi-item requests |
+| `--max-parallel N` | requests of one large read on their way at once (default 8) |
 | `--session-key-fingerprint FF:HHHHHHHHHHHHHHHH` | public key for a SessionKey PLC that names only its key family |
 | `--zlib-dicts DIR` | load the preset dictionaries for `explore-xml` from this directory |
 

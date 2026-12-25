@@ -27,6 +27,7 @@
 #define MAX_FRAGMENTS 4096u
 #define MAX_SYSTEM_EVENTS 16u
 #define MAX_STALE_REPLIES 16u
+#define MAX_PARALLEL 64u
 #define MAX_QUEUED_FRAMES 1024u
 #define DEFAULT_SESSION_KEY_RENEWAL_MS (25 * 60 * 1000)
 #define MAX_BLOB_DRAWS 8
@@ -112,6 +113,7 @@ struct s7commplus_client {
     uint32_t session_roles;  /* ServerSession.Roles (305) */
     size_t max_items;
     size_t max_request_bytes;
+    size_t max_parallel;
     uint64_t last_return_value;
     uint16_t last_reply_function;
     int has_protection_level;
@@ -189,6 +191,7 @@ s7commplus_client *s7commplus_client_new(void) {
     s7cp_transport_init(&client->transport);
     s7cp_buf_init(&client->rx);
     client->max_items = 50;
+    client->max_parallel = 8;
     client->max_request_bytes = 900;
     client->timeout_ms = 5000;
     client->request_timeout_ms = 5000;
@@ -427,6 +430,10 @@ void s7commplus_client_set_batch_limits(s7commplus_client *client, size_t max_it
     client->max_request_bytes = max_request_bytes;
 }
 
+void s7commplus_client_set_max_parallel(s7commplus_client *client, size_t requests) {
+    client->max_parallel = requests < 1 ? 1 : requests > MAX_PARALLEL ? MAX_PARALLEL : requests;
+}
+
 s7commplus_status s7commplus_client_peer_certificate_fingerprint(s7commplus_client *client, uint8_t out[32]) {
     if (!client->tls_active) return fail(client, S7COMMPLUS_ERR_TLS, "the session does not use TLS");
     return s7cp_tls_peer_fingerprint(client->tls, out);
@@ -624,11 +631,13 @@ static s7commplus_status receive_reply(s7commplus_client *client, uint16_t funct
  * header. `integrity_tail` is how many trailing payload bytes the IntegrityId goes before. */
 static s7commplus_status renew_session_key(s7commplus_client *client);
 
-static s7commplus_status request(s7commplus_client *client, uint16_t function, const s7cp_buf *payload,
-                                 size_t integrity_tail, s7cp_buf *reply_payload) {
+/* Send a request and give its sequence number; `may_renew` is 0 while other replies are on their
+ * way, which a SessionKey renewal would take for stale ones. */
+static s7commplus_status send_request(s7commplus_client *client, uint16_t function, const s7cp_buf *payload,
+                                      size_t integrity_tail, int may_renew, uint16_t *sent_sequence) {
     if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
     if (payload->failed) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
-    if (client->session_key_active && !client->renewing && client->session_key_renewal_ms > 0 &&
+    if (may_renew && client->session_key_active && !client->renewing && client->session_key_renewal_ms > 0 &&
         client->key_family != S7CP_KEY_FAMILY_PLCSIM &&
         s7cp_now_ms() - client->session_key_since_ms >= client->session_key_renewal_ms) {
         S7CP_TRY(renew_session_key(client));
@@ -667,10 +676,17 @@ static s7commplus_status request(s7commplus_client *client, uint16_t function, c
         if (reads) client->integrity_id_read++;
         else client->integrity_id_write++;
     }
+    *sent_sequence = sequence;
+    return S7COMMPLUS_OK;
+}
+
+/* Receive the reply to the request with this sequence number. */
+static s7commplus_status receive_payload(s7commplus_client *client, uint16_t function, uint16_t sequence,
+                                         s7cp_buf *reply_payload) {
     s7cp_buf reply;
     s7cp_buf_init(&reply);
     client->error[0] = '\0';
-    status = receive_reply(client, function, sequence, &reply);
+    s7commplus_status status = receive_reply(client, function, sequence, &reply);
     if (status == S7COMMPLUS_OK) {
         const uint8_t *body = reply.data + 10;
         size_t body_size = reply.size - 10;
@@ -688,6 +704,13 @@ static s7commplus_status request(s7commplus_client *client, uint16_t function, c
     }
     s7cp_buf_free(&reply);
     return status;
+}
+
+static s7commplus_status request(s7commplus_client *client, uint16_t function, const s7cp_buf *payload,
+                                 size_t integrity_tail, s7cp_buf *reply_payload) {
+    uint16_t sequence;
+    S7CP_TRY(send_request(client, function, payload, integrity_tail, 1, &sequence));
+    return receive_payload(client, function, sequence, reply_payload);
 }
 
 /* --- Connecting (the transport) --- */
@@ -1752,13 +1775,30 @@ static uint8_t data_qualifier_version(const s7commplus_client *client) {
     return client->session_key_active && client->protocol_version == S7CP_V1 ? S7CP_V2 : client->protocol_version;
 }
 
-static s7commplus_status read_addresses(s7commplus_client *client, const s7cp_address *addresses, size_t count,
-                                        s7cp_read_result *results) {
-    s7cp_buf payload, reply;
+static size_t read_payload_size(void *context, size_t first, size_t count) {
+    const s7cp_address *addresses = context;
+    s7cp_buf payload;
     s7cp_buf_init(&payload);
-    s7cp_buf_init(&reply);
+    s7cp_encode_read_request(&payload, addresses + first, count, S7CP_V2);
+    size_t size = payload.size;
+    s7cp_buf_free(&payload);
+    return size;
+}
+
+static s7commplus_status send_read(s7commplus_client *client, const s7cp_address *addresses, size_t count, int may_renew,
+                                   uint16_t *sequence) {
+    s7cp_buf payload;
+    s7cp_buf_init(&payload);
     s7cp_encode_read_request(&payload, addresses, count, data_qualifier_version(client));
-    s7commplus_status status = request(client, S7CP_FN_GET_MULTI_VARIABLES, &payload, 4, &reply);
+    s7commplus_status status = send_request(client, S7CP_FN_GET_MULTI_VARIABLES, &payload, 4, may_renew, sequence);
+    s7cp_buf_free(&payload);
+    return status;
+}
+
+static s7commplus_status receive_read(s7commplus_client *client, uint16_t sequence, size_t count, s7cp_read_result *results) {
+    s7cp_buf reply;
+    s7cp_buf_init(&reply);
+    s7commplus_status status = receive_payload(client, S7CP_FN_GET_MULTI_VARIABLES, sequence, &reply);
     if (status == S7COMMPLUS_OK) {
         uint64_t return_value = 0;
         int refused;
@@ -1769,19 +1809,64 @@ static s7commplus_status read_addresses(s7commplus_client *client, const s7cp_ad
             status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "malformed GetMultiVariables reply");
         }
     }
-    s7cp_buf_free(&payload);
     s7cp_buf_free(&reply);
     return status;
 }
 
-static size_t read_payload_size(void *context, size_t first, size_t count) {
-    const s7cp_address *addresses = context;
-    s7cp_buf payload;
-    s7cp_buf_init(&payload);
-    s7cp_encode_read_request(&payload, addresses + first, count, S7CP_V2);
-    size_t size = payload.size;
-    s7cp_buf_free(&payload);
-    return size;
+static s7commplus_status read_addresses(s7commplus_client *client, const s7cp_address *addresses, size_t count,
+                                        s7cp_read_result *results) {
+    uint16_t sequence;
+    S7CP_TRY(send_read(client, addresses, count, 1, &sequence));
+    return receive_read(client, sequence, count, results);
+}
+
+/* Read any number of addresses in as many requests as the batch limits need, up to max_parallel of
+ * them before the first reply. A PLC answers requests in the order it got them. Every batch is read
+ * also after the PLC refused one, which gives S7COMMPLUS_ERR_PLC; after another failure no more are
+ * sent, but the replies on their way are read, so that the session stays usable. */
+static s7commplus_status read_in_batches(s7commplus_client *client, s7cp_address *addresses, size_t count,
+                                         s7cp_read_result *results) {
+    struct {
+        uint16_t sequence;
+        size_t first, count;
+    } waiting[MAX_PARALLEL];
+    size_t head = 0, in_flight = 0, next = 0;
+    uint64_t refusal = 0;
+    s7commplus_status failure = S7COMMPLUS_OK, overall = S7COMMPLUS_OK;
+    char error[sizeof client->error] = "";
+    for (;;) {
+        while (failure == S7COMMPLUS_OK && next < count && in_flight < client->max_parallel) {
+            size_t slot = (head + in_flight) % MAX_PARALLEL;
+            size_t chunk = next_chunk(client, next, count, read_payload_size, addresses);
+            failure = send_read(client, addresses + next, chunk, in_flight == 0, &waiting[slot].sequence);
+            if (failure != S7COMMPLUS_OK) {
+                memcpy(error, client->error, sizeof error);
+                break;
+            }
+            waiting[slot].first = next;
+            waiting[slot].count = chunk;
+            next += chunk;
+            in_flight++;
+        }
+        if (in_flight == 0 || !s7commplus_client_connected(client)) break;
+        size_t first = waiting[head].first;
+        s7commplus_status status = receive_read(client, waiting[head].sequence, waiting[head].count, results + first);
+        head = (head + 1) % MAX_PARALLEL;
+        in_flight--;
+        if (status == S7COMMPLUS_ERR_PLC) {
+            overall = status;
+            refusal = client->last_return_value;
+        } else if (status != S7COMMPLUS_OK && failure == S7COMMPLUS_OK) {
+            failure = status;
+            memcpy(error, client->error, sizeof error);
+        }
+    }
+    if (failure != S7COMMPLUS_OK) {
+        memcpy(client->error, error, sizeof error);
+        return failure;
+    }
+    if (overall != S7COMMPLUS_OK) client->last_return_value = refusal;
+    return overall;
 }
 
 s7commplus_status s7commplus_db_read_multi(s7commplus_client *client, s7commplus_db_item *items, size_t count) {
@@ -1800,15 +1885,10 @@ s7commplus_status s7commplus_db_read_multi(s7commplus_client *client, s7commplus
         db_address(&addresses[index], items[index].db, items[index].start, items[index].size);
         s7cp_buf_init(&results[index].value);
     }
-    size_t first = 0;
-    while (first < count && status == S7COMMPLUS_OK) {
-        size_t chunk = next_chunk(client, first, count, read_payload_size, addresses);
-        status = read_addresses(client, addresses + first, chunk, results + first);
-        if (status == S7COMMPLUS_ERR_PLC) {
-            overall = S7COMMPLUS_ERR_PLC;
-            status = S7COMMPLUS_OK;
-        }
-        first += chunk;
+    status = read_in_batches(client, addresses, count, results);
+    if (status == S7COMMPLUS_ERR_PLC) {
+        overall = S7COMMPLUS_ERR_PLC;
+        status = S7COMMPLUS_OK;
     }
     for (size_t index = 0; index < count && status == S7COMMPLUS_OK; index++) {
         s7commplus_db_item *item = &items[index];
@@ -3530,15 +3610,10 @@ s7commplus_status s7commplus_read_tags(s7commplus_client *client, const char *co
         if (status == S7COMMPLUS_OK) status = tag_address(client, tag, &addresses[i]);
     }
     for (size_t i = 0; i < count; i++) s7cp_buf_init(&reads[i].value);
-    size_t first = 0;
-    while (first < count && status == S7COMMPLUS_OK) {
-        size_t chunk = next_chunk(client, first, count, read_payload_size, addresses);
-        status = read_addresses(client, addresses + first, chunk, reads + first);
-        if (status == S7COMMPLUS_ERR_PLC) {
-            overall = S7COMMPLUS_ERR_PLC;
-            status = S7COMMPLUS_OK;
-        }
-        first += chunk;
+    if (status == S7COMMPLUS_OK) status = read_in_batches(client, addresses, count, reads);
+    if (status == S7COMMPLUS_ERR_PLC) {
+        overall = S7COMMPLUS_ERR_PLC;
+        status = S7COMMPLUS_OK;
     }
     for (size_t i = 0; i < count && status == S7COMMPLUS_OK; i++) {
         results[i].error = reads[i].error;

@@ -164,6 +164,10 @@ uint64_t s7commplus_client_last_return_value(const s7commplus_client *client);
  * which split larger batches; defaults 50 and 900, as the Python reference. 0: no limit. */
 void s7commplus_client_set_batch_limits(s7commplus_client *client, size_t max_items, size_t max_request_bytes);
 
+/** How many of the requests a large multi-item read is split into may be on their way at once, 1 to
+ * 64; default 8. 1 waits for each reply before the next request, as writes always do. */
+void s7commplus_client_set_max_parallel(s7commplus_client *client, size_t requests);
+
 /** Raw bytes of a data block, by byte offset. */
 s7commplus_status s7commplus_db_read(s7commplus_client *client, uint16_t db, uint32_t start, uint8_t *out, size_t size);
 s7commplus_status s7commplus_db_write(s7commplus_client *client, uint16_t db, uint32_t start, const uint8_t *data,
