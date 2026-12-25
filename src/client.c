@@ -1897,7 +1897,12 @@ s7commplus_status s7commplus_db_read_multi(s7commplus_client *client, s7commplus
         if (results[index].has_value) {
             size_t length = results[index].value.size;
             item->length = length;
-            memcpy(item->data, results[index].value.data, length < item->size ? length : item->size);
+            if (length != item->size) {
+                status = fail(client, S7COMMPLUS_ERR_PROTOCOL, "the PLC returned %zu bytes for a read of %zu", length,
+                              item->size);
+                break;
+            }
+            memcpy(item->data, results[index].value.data, length);
         }
     }
     for (size_t index = 0; index < count; index++) s7cp_buf_free(&results[index].value);
@@ -2011,9 +2016,6 @@ s7commplus_status s7commplus_db_read(s7commplus_client *client, uint16_t db, uin
     if (status == S7COMMPLUS_ERR_PLC) {
         client->last_return_value = item.error;
         return fail(client, status, "the PLC refused the read of DB%u (error 0x%016llx)", db, (unsigned long long)item.error);
-    }
-    if (status == S7COMMPLUS_OK && item.length != size) {
-        return fail(client, S7COMMPLUS_ERR_PROTOCOL, "the PLC returned %zu bytes for a read of %zu", item.length, size);
     }
     return status;
 }
