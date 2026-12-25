@@ -185,8 +185,9 @@ typedef struct s7commplus_db_item {
     uint64_t error;
 } s7commplus_db_item;
 
-/** S7COMMPLUS_ERR_PLC when any item failed; the others are read or written. A batch over the
- * limits is split over several requests, so it is not atomic. */
+/** S7COMMPLUS_ERR_PLC when any item failed; the others are read or written. A read whose answer
+ * is not `size` bytes fails with S7COMMPLUS_ERR_PROTOCOL. A batch over the limits is split over
+ * several requests, so it is not atomic. */
 s7commplus_status s7commplus_db_read_multi(s7commplus_client *client, s7commplus_db_item *items, size_t count);
 s7commplus_status s7commplus_db_write_multi(s7commplus_client *client, s7commplus_db_item *items, size_t count);
 

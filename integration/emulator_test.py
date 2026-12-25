@@ -123,6 +123,16 @@ def check_reads_and_writes(port: int, server: Server, tls: list[str] | None = No
     assert server.get_db(2).data[50] == 7 and server.get_db(3).data[0] == 0xAA
     run(port, "read", "99", "0", "1", tls=tls, expect=1)
 
+    # A PLC that answers with fewer bytes than asked for: the read fails instead of returning them.
+    db = server.get_db(2)
+    whole = db.read
+    db.read = lambda offset, size: whole(offset, size)[:-1]
+    try:
+        run(port, "read", "2", "8", "8", tls=tls, expect=1)
+        run(port, "read-multi", "1:0:2", "2:10:4", tls=tls, expect=1)
+    finally:
+        del db.read
+
     # Symbolic access to DB5: the emulator numbers the variables from LID 9 in order.
     run(port, "write-symbolic", "0x8A0E0005", "10", "8", "-123456", tls=tls)
     assert int.from_bytes(server.get_db(5).data[4:8], "big", signed=True) == -123456

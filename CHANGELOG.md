@@ -15,6 +15,8 @@
   S7-1512SP, 3282 to 452 ms on an S7-1511-1 (TLS) and 5566 to 2718 ms on an S7-1215C.
   `s7commplus_client_set_max_parallel()` (CLI: `--max-parallel`) changes the number; 1 is the old
   behaviour. Writes still go one at a time.
+- A read of a byte range whose answer is not the size that was asked for fails with `S7COMMPLUS_ERR_PROTOCOL`
+  instead of returning the bytes.
 
 ## 0.2.0 (2026-12-23)
 
