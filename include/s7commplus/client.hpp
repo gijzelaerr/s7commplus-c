@@ -252,6 +252,7 @@ public:
     void set_batch_limits(std::size_t max_items, std::size_t max_request_bytes) noexcept {
         s7commplus_client_set_batch_limits(get(), max_items, max_request_bytes);
     }
+    void set_max_parallel(std::size_t requests) noexcept { s7commplus_client_set_max_parallel(get(), requests); }
 
     std::array<std::uint8_t, 32> peer_certificate_fingerprint() {
         std::array<std::uint8_t, 32> out{};

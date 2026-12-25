@@ -78,6 +78,8 @@ s7commplus_area_read(client, S7COMMPLUS_AREA_M, 0, data, sizeof data);
 `s7commplus_db_read_multi()` and `s7commplus_db_write_multi()` take many items at once and
 split them into as many requests as the batch limits allow
 (`s7commplus_client_set_batch_limits()`); each item gets its own status.
+A read has up to 8 of those requests on their way at once (`s7commplus_client_set_max_parallel()`);
+writes go one at a time.
 
 Symbolic access takes the access area and the LIDs of a tag, as `browse` lists them:
 `s7commplus_read_symbolic()` and `s7commplus_write_symbolic()`.

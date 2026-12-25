@@ -10,6 +10,11 @@
 - A reply in several fragments whose later fragments each carry only an HMAC of their own is
   accepted from an S7-1200 only. S7-1500 controllers and S7-PLCSIM chain the HMACs of a reply, so
   theirs must.
+- A read of many items or tags sends up to 8 of the requests it is split into at once instead of
+  waiting for each reply. A script that sent the same requests to lab PLCs over a VPN read 800
+  tags 5 to 7 times as fast from two S7-1500s and 2.6 times from an S7-1200.
+  `s7commplus_client_set_max_parallel()` (CLI: `--max-parallel`) changes the number; 1 is the old
+  behaviour. Writes still go one at a time.
 
 ## 0.2.0 (2026-12-23)
 

@@ -144,6 +144,8 @@ int main(int argc, char **argv) {
     double slowest = 0;
     bool recovered = false;
     s7commplus_client *client = s7commplus_client_new();
+    /* One item in each request, so that one read has several of them on their way at once. */
+    if (client != NULL) s7commplus_client_set_batch_limits(client, 1, 900);
     while (client != NULL && now_ms() < end) {
         double began = now_ms();
         s7commplus_status status;

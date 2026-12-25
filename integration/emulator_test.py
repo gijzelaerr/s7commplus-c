@@ -28,6 +28,8 @@ import importlib.util
 import ipaddress
 import os
 import queue
+import select
+import socket
 import struct
 import subprocess
 import sys
@@ -175,6 +177,58 @@ def case_v1() -> None:
         run(server.port, "info", tls=["--tls", "--timeout", "2000"], expect=1)
     finally:
         server.stop()
+
+
+def case_parallel_reads() -> None:
+    """Several requests of one read are on their way at once, against a server that plays back replies."""
+    setup = [
+        "0300000e09d00001000100c0010a",
+        "0300004002f0807201003132000004ca00000000000002018780808001a100000001000000a38231000401a38232000201"
+        "a38232000401a20000000072010000",
+        "0300001c02f0807201000d3200000542000000010000000072010000",
+        "0300001f02f080720100103200000586000000020000001002000072010000",
+    ]
+
+    def value(sequence: int, data: str) -> bytes:
+        return bytes.fromhex(f"0300002602f08072010017320000054c0000{sequence:04x}00000100140004{data}00000072010000")
+
+    def refusal(sequence: int) -> bytes:
+        return bytes.fromhex(f"0300001d02f0807201000e320000054c0000{sequence:04x}001100000072010000")
+
+    def play(steps: list[tuple[int, bytes]], errors: list[str]) -> None:
+        connection, _ = listener.accept()
+        with connection, connection.makefile("rb") as stream:
+
+            def requests(count: int) -> None:
+                for _ in range(count):
+                    header = stream.read(4)
+                    stream.read(int.from_bytes(header[2:4], "big") - 4)
+
+            for reply in setup:
+                requests(1)
+                connection.sendall(bytes.fromhex(reply))
+            for count, replies in steps:
+                requests(count)
+                if select.select([connection], [], [], 0.1)[0]:
+                    errors.append("a request came before the reply it must wait for")
+                connection.sendall(replies)
+            stream.read()  # until the client leaves
+
+    # (what must have come, what is answered then)
+    in_order = [(2, value(3, "0a000000")), (1, value(4, "0b000000") + value(5, "0c000000"))]
+    refused = [(2, refusal(3)), (1, value(4, "0b000000") + value(5, "0c000000"))]
+    for steps, expected in (
+        (in_order, ["0a000000", "0b000000", "0c000000"]),
+        (refused, ["error", "0b000000", "0c000000"]),
+    ):
+        errors: list[str] = []
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            server = threading.Thread(target=play, args=(steps, errors), daemon=True)
+            server.start()
+            limits = ["--max-items", "1", "--max-parallel", "2"]
+            out = run(listener.getsockname()[1], "read-multi", "1:0:4", "1:4:4", "1:8:4", tls=limits)
+            server.join(10)
+        assert not errors and [line for line in out if not line.startswith("0x")] == expected, (errors, out)
 
 
 def check_session_info(port: int, device: str, oms: str, tls: list[str] | None = None) -> None:
@@ -1227,6 +1281,7 @@ def main() -> int:
     EXAMPLE = arguments[1] if len(arguments) == 2 else ""
     cases: list[tuple[str, Callable[[], None]]] = [
         ("V1", case_v1),
+        ("parallel reads", case_parallel_reads),
         ("browse", case_browse),
         ("tags", case_tags),
         ("subscriptions", case_subscriptions),
