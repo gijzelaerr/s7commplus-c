@@ -291,7 +291,7 @@ static void check_fragment_chains(void) {
         size_t offsets[64], count;
         seal_fragments(key, data, sizeof data, 8 + (size_t)chain * 5, chain, &sealed, offsets, &count);
         s7cp_fragment_verifier verifier;
-        s7cp_fragment_verifier_init(&verifier, key);
+        s7cp_fragment_verifier_init(&verifier, key, S7CP_KEY_FAMILY_S7_1200);
         uint8_t opened[200];
         size_t opened_size = 0;
         int ok = 1;
@@ -309,7 +309,7 @@ static void check_fragment_chains(void) {
         CHECK(ok && opened_size == sizeof data && memcmp(opened, data, sizeof data) == 0);
         /* A changed byte in the last fragment fails. */
         sealed.data[sealed.size - 1] ^= 1;
-        s7cp_fragment_verifier_init(&verifier, key);
+        s7cp_fragment_verifier_init(&verifier, key, S7CP_KEY_FAMILY_S7_1200);
         s7commplus_status last = S7COMMPLUS_OK;
         for (size_t i = 0; i < count; i++) {
             const uint8_t *part;
@@ -319,6 +319,17 @@ static void check_fragment_chains(void) {
             if (last != S7COMMPLUS_OK) break;
         }
         CHECK(last == S7COMMPLUS_ERR_INTEGRITY);
+        sealed.data[sealed.size - 1] ^= 1;
+        /* Only an S7-1200 may send independent fragments; the other two chains open for every family. */
+        const int others[] = {S7CP_KEY_FAMILY_S7_1500, S7CP_KEY_FAMILY_PLCSIM};
+        for (int f = 0; f < 2; f++) {
+            s7cp_fragment_verifier_init(&verifier, key, others[f]);
+            const uint8_t *part;
+            size_t size;
+            CHECK(s7cp_fragment_verifier_open(&verifier, sealed.data, offsets[1], &part, &size) == S7COMMPLUS_OK);
+            CHECK(s7cp_fragment_verifier_open(&verifier, sealed.data + offsets[1], offsets[2] - offsets[1], &part,
+                                              &size) == (chain == 1 ? S7COMMPLUS_ERR_INTEGRITY : S7COMMPLUS_OK));
+        }
         s7cp_buf_free(&sealed);
     }
 }
