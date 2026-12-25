@@ -38,7 +38,7 @@ This installs the library, the headers under `include/s7commplus/`, the
 After installing:
 
 ```cmake
-find_package(s7commplus 0.2 REQUIRED)
+find_package(s7commplus 0.3 REQUIRED)
 target_link_libraries(my_app PRIVATE s7commplus::s7commplus)  # C
 target_link_libraries(my_app PRIVATE s7commplus::cpp)         # C++ wrapper
 ```
@@ -49,7 +49,7 @@ Or without installing, straight from the source:
 include(FetchContent)
 FetchContent_Declare(s7commplus
   GIT_REPOSITORY https://github.com/gijzelaerr/s7commplus-c
-  GIT_TAG v0.2.0)
+  GIT_TAG v0.3.0)
 FetchContent_MakeAvailable(s7commplus)
 target_link_libraries(my_app PRIVATE s7commplus::s7commplus)
 ```

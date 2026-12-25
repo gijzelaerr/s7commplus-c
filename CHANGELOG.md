@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-25)
 
 - A subscription with a credit limit in a V1 SessionKey session (S7-1200/1500 without TLS) grants
   more credit in a sealed frame. It was sent unsealed, so a PLC could stop notifying or close the
