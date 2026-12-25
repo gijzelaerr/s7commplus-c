@@ -44,10 +44,13 @@ void s7cp_encode_keyed_legitimation(s7cp_buf *out, uint32_t session_id, const ui
 void s7cp_seal_v3(s7cp_buf *out, const uint8_t key[24], const uint8_t *message, size_t size);
 
 /* Opens the fragments of one sealed reply in order: the first fragment's HMAC covers it
- * alone; later ones follow one of three chains, fixed by the first continuation. */
+ * alone; later ones follow one of three chains, fixed by the first continuation. An
+ * HMAC of its own on each fragment (independent) is accepted from an S7-1200 only: an
+ * S7-1500 resumes the HMAC state, and PLCSIM feeds the last HMAC forward. */
 typedef struct s7cp_fragment_verifier {
     uint8_t key[24];
     int started;
+    int accept_independent;
     int chain; /* 0 unknown, 1 independent, 2 state resume, 3 feed forward */
     uint8_t inner[32];
     uint8_t outer[32];
@@ -56,7 +59,7 @@ typedef struct s7cp_fragment_verifier {
     uint8_t last[32];
 } s7cp_fragment_verifier;
 
-void s7cp_fragment_verifier_init(s7cp_fragment_verifier *verifier, const uint8_t key[24]);
+void s7cp_fragment_verifier_init(s7cp_fragment_verifier *verifier, const uint8_t key[24], int family);
 /* Check one fragment's data (with its HMAC prefix); on success *data and *size give the
  * application data after the prefix. */
 s7commplus_status s7cp_fragment_verifier_open(s7cp_fragment_verifier *verifier, const uint8_t *fragment,

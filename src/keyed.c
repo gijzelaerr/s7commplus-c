@@ -226,9 +226,10 @@ static int same(const uint8_t *a, const uint8_t *b, size_t size) {
     return diff == 0;
 }
 
-void s7cp_fragment_verifier_init(s7cp_fragment_verifier *verifier, const uint8_t key[24]) {
+void s7cp_fragment_verifier_init(s7cp_fragment_verifier *verifier, const uint8_t key[24], int family) {
     memset(verifier, 0, sizeof *verifier);
     memcpy(verifier->key, key, 24);
+    verifier->accept_independent = family == S7CP_KEY_FAMILY_S7_1200;
     verifier->inner_count = 64;
     verifier->outer_count = 64;
 }
@@ -283,7 +284,7 @@ s7commplus_status s7cp_fragment_verifier_open(s7cp_fragment_verifier *verifier, 
     feed_forward(verifier, body, body_size, forward);
     int chain = verifier->chain;
     if (chain == 0) {
-        if (same(received, independent, 32)) chain = 1;
+        if (verifier->accept_independent && same(received, independent, 32)) chain = 1;
         else if (same(received, next_outer, 32)) chain = 2;
         else if (same(received, forward, 32)) chain = 3;
         else return S7COMMPLUS_ERR_INTEGRITY;

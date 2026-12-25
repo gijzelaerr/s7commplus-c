@@ -479,7 +479,7 @@ static s7commplus_status receive_fragments(s7commplus_client *client, s7cp_buf *
     unsigned system_events = 0, fragments = 0;
     int have_version = 0, after_event = 0;
     s7cp_fragment_verifier verifier;
-    if (client->session_key_active) s7cp_fragment_verifier_init(&verifier, client->session_key);
+    if (client->session_key_active) s7cp_fragment_verifier_init(&verifier, client->session_key, client->key_family);
     s7cp_buf_clear(message);
     for (;;) {
         S7CP_TRY(fill(client, 4, deadline));
