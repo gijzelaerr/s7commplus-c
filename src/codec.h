@@ -82,7 +82,8 @@ uint8_t s7cp_transport_flags(uint16_t function);
 
 /* Request data (no frame) of InitSSL, CreateObject, the session setup and DeleteObject. */
 void s7cp_encode_init_ssl(s7cp_buf *out, uint16_t sequence);
-void s7cp_encode_create_object(s7cp_buf *out, uint16_t sequence);
+/* session_role is ServerSession.Role (299); 0 sends none. */
+void s7cp_encode_create_object(s7cp_buf *out, uint16_t sequence, uint32_t session_role);
 void s7cp_encode_session_setup(s7cp_buf *out, uint32_t session, uint16_t sequence, const uint8_t *session_version,
                                size_t session_version_size, uint8_t protocol_version);
 void s7cp_encode_delete_session(s7cp_buf *out, uint32_t session, uint16_t sequence);

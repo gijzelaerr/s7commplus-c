@@ -49,6 +49,8 @@ typedef struct s7commplus_connect_options {
     const uint8_t *test_key2;    /**< 24 bytes; emulator tests only: a fixed key2 (key1 on PLCSIM) instead of a random one */
     int auto_reconnect;          /**< retry reads once on a new session after a lost connection, see
                                       s7commplus_client_set_auto_reconnect */
+    uint32_t session_role;       /**< ServerSession.Role to ask for: 0 sends none, 2 is what an HMI sends, 1 what TIA
+                                      Portal sends: with 1 an S7-1200 was reported to refuse one of the two */
 } s7commplus_connect_options;
 
 /** Fill `options` with the defaults; set at least `host`. */
