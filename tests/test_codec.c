@@ -104,7 +104,16 @@ static void test_requests(void) {
     s7cp_buf data, frame;
     s7cp_buf_init(&data);
     s7cp_buf_init(&frame);
-    s7cp_encode_create_object(&data, 1);
+    s7cp_encode_create_object(&data, 1, 0);
+    s7cp_encode_frame(&frame, S7CP_V1, data.data, data.size);
+    check_bytes("CreateObject without a role", &frame,
+                "720100aa31000004ca0000000100000120360000011d00040000000000a1000000d3821f0000a3816900150a7337636f6d6d706c"
+                "7573a38221001513313a3a3a362e303a3a7337636f6d6d706c7573a3822800150a7337636f6d6d706c7573a38229001500a382"
+                "2a00150a7337636f6d6d706c7573a3822c001280c3c901a3822d001500a1000000d3817f0000a3816900151553"
+                "7562736372697074696f6e436f6e7461696e6572a2a20000000072010000");
+    s7cp_buf_clear(&data);
+    s7cp_buf_clear(&frame);
+    s7cp_encode_create_object(&data, 1, 1);
     s7cp_encode_frame(&frame, S7CP_V1, data.data, data.size);
     check_bytes("CreateObject", &frame,
                 "720100b031000004ca0000000100000120360000011d00040000000000a1000000d3821f0000a3816900150a7337636f6d6d706c"

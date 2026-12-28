@@ -1100,7 +1100,7 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
     {
         uint16_t sequence = client->sequence++;
         s7cp_buf_clear(&data);
-        s7cp_encode_create_object(&data, sequence);
+        s7cp_encode_create_object(&data, sequence, options->session_role);
         status = handshake_exchange(client, S7CP_V1, &data, S7CP_FN_CREATE_OBJECT, sequence, &reply, "CreateObject");
         if (status != S7COMMPLUS_OK) goto done;
         s7cp_create_object_reply created;

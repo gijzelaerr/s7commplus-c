@@ -100,6 +100,7 @@ struct ConnectOptions {
     std::string session_key_fingerprint;
     long session_key_renewal_ms = 0;  ///< 0: every 25 minutes, < 0: never
     bool auto_reconnect = false;      ///< retry reads once on a new session after a lost connection
+    std::uint32_t session_role = 0;   ///< ServerSession.Role to ask for, 0 for none; see s7commplus_connect_options
 };
 
 /// One region of a multi-item read or write: for a read, size `data` to the bytes to read;
@@ -195,6 +196,7 @@ public:
         c.session_key_fingerprint = optional(options.session_key_fingerprint);
         c.session_key_renewal_ms = options.session_key_renewal_ms;
         c.auto_reconnect = options.auto_reconnect ? 1 : 0;
+        c.session_role = options.session_role;
         check(s7commplus_client_connect(get(), &c));
     }
     /// A new session with the options of the last connect; see s7commplus_client_reconnect.

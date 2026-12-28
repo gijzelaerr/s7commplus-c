@@ -75,7 +75,7 @@ static void start_of_object(s7cp_buf *out, uint32_t relation, uint32_t class_id)
 
 /* The NullServerSession CreateObject of _session_core._encode_create_object, with the same
  * TIA-Portal-style client identification. */
-void s7cp_encode_create_object(s7cp_buf *out, uint16_t sequence) {
+void s7cp_encode_create_object(s7cp_buf *out, uint16_t sequence, uint32_t session_role) {
     static const char client_id[] = "s7commplus";
     s7cp_encode_request_header(out, S7CP_FN_CREATE_OBJECT, sequence, S7CP_ID_OBJECT_NULL_SERVER_SESSION, 0x36);
     s7cp_buf_u32(out, S7CP_ID_OBJECT_SERVER_SESSION_CONTAINER);
@@ -89,11 +89,13 @@ void s7cp_encode_create_object(s7cp_buf *out, uint16_t sequence) {
     wstring_attribute(out, 296, client_id);
     wstring_attribute(out, 297, "");
     wstring_attribute(out, 298, client_id);
-    s7cp_buf_u8(out, S7CP_ELEMENT_ATTRIBUTE);
-    s7cp_buf_vlq_u32(out, 299);
-    s7cp_buf_u8(out, 0x00);
-    s7cp_buf_u8(out, S7COMMPLUS_DT_UDINT);
-    s7cp_buf_vlq_u32(out, 1);
+    if (session_role != 0) {
+        s7cp_buf_u8(out, S7CP_ELEMENT_ATTRIBUTE);
+        s7cp_buf_vlq_u32(out, S7CP_ID_SERVER_SESSION_ROLE);
+        s7cp_buf_u8(out, 0x00);
+        s7cp_buf_u8(out, S7COMMPLUS_DT_UDINT);
+        s7cp_buf_vlq_u32(out, session_role);
+    }
     s7cp_buf_u8(out, S7CP_ELEMENT_ATTRIBUTE);
     s7cp_buf_vlq_u32(out, S7CP_ID_SERVER_SESSION_CLIENT_RID);
     s7cp_buf_u8(out, 0x00);
