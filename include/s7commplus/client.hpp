@@ -55,7 +55,7 @@ inline std::optional<DeviceInfo> parse_device_string(const std::string& device_s
     return DeviceInfo::from(c);
 }
 
-/// What a CPU reports about itself (s7commplus_identification); empty where the PLC refused the read.
+/// What a CPU reports about itself (s7commplus_identification); empty where the PLC refused the read or left the record empty.
 struct Identification {
     std::optional<std::string> order_number;
     std::optional<std::string> serial_number;
@@ -565,7 +565,7 @@ public:
     }
     /// Set the PLC clock, in nanoseconds since 1970-01-01 UTC.
     void set_plc_time_ns(std::uint64_t nanoseconds) { check(s7commplus_set_plc_time(get(), nanoseconds)); }
-    /// The CPU's I&M records and module name; a field is empty when the PLC refused its read.
+    /// The CPU's I&M records and module name; a field is empty when the PLC refused its read or left the record empty.
     Identification read_identification() {
         s7commplus_identification id;
         check(s7commplus_read_identification(get(), &id));

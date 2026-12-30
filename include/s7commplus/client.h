@@ -426,7 +426,8 @@ s7commplus_status s7commplus_set_plc_time(s7commplus_client *client, uint64_t na
 
 /** What a CPU reports about itself: its PROFINET I&M0 to I&M3 records and its module name.
  * A `has_` flag is 0 when the PLC refused that read (a protected PLC may refuse I&M1 to I&M3
- * and the module name before a login). Texts have their padding removed. */
+ * and the module name before a login) or answered with an empty record (a CPU with no project
+ * loaded does so for I&M1 to I&M3). Texts have their padding removed. */
 typedef struct s7commplus_identification {
     int has_im0;
     char order_number[21];         /**< e.g. "6ES7 211-1AE40-0XB0" */

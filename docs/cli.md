@@ -64,7 +64,7 @@ so it stays out of the process list.
 | `cpu-state` | `RUN`, `STOP` or `UNKNOWN` |
 | `set-state STOP\|RUN [TIMEOUT_MS]` | change the operating state and wait |
 | `time`, `set-time NANOSECONDS` | the PLC clock, ns since 1970 UTC |
-| `identification` | the I&M fields and module name, `-` where refused |
+| `identification` | the I&M fields and module name, `-` where refused or empty |
 | `session` | run the commands of each standard input line on one connection |
 
 The full output formats are described at the top of [`tools/cli.c`](../tools/cli.c).

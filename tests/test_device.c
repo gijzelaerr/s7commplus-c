@@ -140,6 +140,21 @@ static void test_identification(void) {
     CHECK(strcmp(id.location, "Location") == 0);
     CHECK(strcmp(id.installation_date, "2026-01-01 00:00") == 0);
     CHECK(strcmp(id.additional_information, "Emulator") == 0);
+    /* Empty I&M1 to I&M3 records, as a CPU 1214C (firmware V4.7.3) with no project loaded returns them
+     * (gijzelaerr/s7commplus-python#352), leave their fields unset; an empty I&M0 is an error. */
+    static const char *const empty[] = {"0000001400000900000000", "0000001400000b00000000", "0000001400000d00000000"};
+    s7commplus_identification none;
+    memset(&none, 0, sizeof none);
+    for (size_t index = 0; index < 3; index++) {
+        uint64_t return_value;
+        s7commplus_pvalue value;
+        size_t reply = from_hex(empty[index], data);
+        CHECK(s7cp_parse_variable_reply(data, reply, &return_value, &value) == S7COMMPLUS_OK);
+        CHECK(value.datatype == S7COMMPLUS_DT_BLOB && value.size == 0);
+        CHECK(s7cp_parse_im_record(records[index + 1].address, value.data, value.size, &none) == S7COMMPLUS_OK);
+    }
+    CHECK(!none.has_im1 && !none.has_im2 && !none.has_im3);
+    CHECK(s7cp_parse_im_record(S7CP_ID_IM0_DATA, data, 0, &none) == S7COMMPLUS_ERR_PROTOCOL);
     /* An unknown firmware prefix. */
     size_t size = from_hex(records[0].hex, data);
     data[6 + 40] = 'X';

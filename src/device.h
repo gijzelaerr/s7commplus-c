@@ -31,7 +31,8 @@ void s7cp_encode_clock_write(s7cp_buf *out, uint64_t nanoseconds);
 s7commplus_status s7cp_parse_variable_reply(const uint8_t *payload, size_t size, uint64_t *return_value,
                                             s7commplus_pvalue *value);
 
-/* Decode one I&M record (address S7CP_ID_IM0_DATA to _IM3_DATA) into `identification`. */
+/* Decode one I&M record (address S7CP_ID_IM0_DATA to _IM3_DATA) into `identification`. An empty
+ * I&M1 to I&M3 record, which a CPU with no project loaded returns, leaves its `has_` flag 0. */
 s7commplus_status s7cp_parse_im_record(uint32_t address, const uint8_t *record, size_t size,
                                        s7commplus_identification *identification);
 
