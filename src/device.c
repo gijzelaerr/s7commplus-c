@@ -138,6 +138,7 @@ s7commplus_status s7cp_parse_im_record(uint32_t address, const uint8_t *record, 
     size_t which = 0;
     while (which < 4 && layouts[which].address != address) which++;
     if (which == 4) return S7COMMPLUS_ERR_ARGUMENT;
+    if (size == 0 && which > 0) return S7COMMPLUS_OK;
     if (size < layouts[which].size || s7cp_get_u16(record) != layouts[which].block_type) return S7COMMPLUS_ERR_PROTOCOL;
     switch (which) {
     case 0: {

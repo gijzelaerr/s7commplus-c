@@ -111,6 +111,8 @@ static int im_record(const char *kind, const uint8_t *data, size_t size, s7cp_bu
     int which = kind[2] - '0';
     s7commplus_identification id;
     memset(&id, 0, sizeof id);
+    /* The client skips an empty I&M1 to I&M3 record; it is not a record that decodes. */
+    if (size == 0) return 0;
     if (s7cp_parse_im_record(addresses[which], data, size, &id) != S7COMMPLUS_OK) return 0;
     if (which == 0) {
         put_hex(out, data + 8, 20);
