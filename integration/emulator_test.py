@@ -124,6 +124,15 @@ def check_reads_and_writes(port: int, server: Server, tls: list[str] | None = No
     assert server.get_db(2).data[50] == 7 and server.get_db(3).data[0] == 0xAA
     run(port, "read", "99", "0", "1", tls=tls, expect=1)
 
+    # A number too high for a data block or an offset is refused, not cut to another one: 65537 would be DB1.
+    before = bytes(server.get_db(1).data)
+    for db, start in (("65537", "0"), ("1", "4294967296")):
+        run(port, "read", db, start, "1", tls=tls, expect=2)
+        run(port, "write", db, start, "ee", tls=tls, expect=2)
+        run(port, "read-multi", "1:0:1", f"{db}:{start}:1", tls=tls, expect=2)
+        run(port, "write-multi", f"{db}:{start}:ee", tls=tls, expect=2)
+    assert bytes(server.get_db(1).data) == before
+
     # A PLC that answers with fewer bytes than asked for: the read fails instead of returning them.
     db = server.get_db(2)
     whole = db.read
