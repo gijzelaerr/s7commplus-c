@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2027-01-02)
 
 - **Breaking:** the PLC's certificate is checked by default. With `use_tls`, `connect()` needs `tls_ca_file` or
   `tls_cert_fingerprint`; without one it returns `S7COMMPLUS_ERR_ARGUMENT`. It used to accept any certificate.
@@ -34,7 +34,7 @@
   - `s7commplus_read_traces()`, `s7commplus_read_stored_traces()`, `s7commplus_create_trace()`,
     `s7commplus_set_trace_enabled()`, `s7commplus_delete_trace()` and `s7commplus_delete_stored_trace()`, and
     `s7commplus_create_block_watch()`, `s7commplus_receive_block_watch_result()` and `s7commplus_delete_block_watch()`.
-    Installing jobs was never run on a PLC.
+    Installing these jobs, and loading a snapshot with this library, has run on the emulator only, never on a PLC.
   - `s7commplus-cli` has commands for all of them, and `--session-role`.
 
   *Upgrade note:* `s7commplus_variable`, `s7commplus_program_object` and `s7commplus_block_properties` have new fields, so
