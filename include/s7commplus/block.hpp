@@ -30,12 +30,13 @@ struct BlockProperties {
     std::optional<std::string> family;
     std::optional<std::string> user_defined_id;
     std::optional<std::string> version;
-    std::optional<std::string> block_type;  ///< "DB", "FB", "FC" or "OB"
+    std::optional<std::string> block_type;  ///< "DB", "FB", "FC", "OB", "SFB" or "SFC"
     s7commplus_db_kind db_kind = S7COMMPLUS_DB_KIND_NONE;
     std::optional<std::string> db_type_name;
     std::optional<std::int64_t> db_type_number;
     std::optional<std::string> datablock_type;
     std::optional<std::uint32_t> type_info_rid;
+    bool is_failsafe = false;  ///< whether it is a block of the safety program
 
     /// The name of `language`, e.g. "DB"; nullopt when it is absent or unknown.
     std::optional<std::string> language_name() const {
@@ -69,6 +70,7 @@ struct BlockProperties {
         if (c.has_db_type_number) p.db_type_number = c.db_type_number;
         p.datablock_type = text(c.datablock_type);
         if (c.has_type_info_rid) p.type_info_rid = c.type_info_rid;
+        p.is_failsafe = c.is_failsafe != 0;
         s7commplus_block_properties_free(&c);
         return p;
     }

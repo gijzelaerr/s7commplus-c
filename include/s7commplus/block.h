@@ -26,7 +26,9 @@ typedef enum s7commplus_block_type {
     S7COMMPLUS_BLOCK_DB = 0,
     S7COMMPLUS_BLOCK_FB = 1,
     S7COMMPLUS_BLOCK_FC = 2,
-    S7COMMPLUS_BLOCK_OB = 3 /**< a program-cycle (ClassId 2647) or cyclic-interrupt (2640, unverified) OB */
+    S7COMMPLUS_BLOCK_OB = 3, /**< an organization block */
+    S7COMMPLUS_BLOCK_SFB = 4, /**< a system function block; a lookup of an FB finds these too */
+    S7COMMPLUS_BLOCK_SFC = 5  /**< a system function; a lookup of an FC finds these too */
 } s7commplus_block_type;
 
 /** What kind of data block a block is, as TIA Portal tells them apart. */
@@ -77,7 +79,8 @@ typedef struct s7commplus_block_properties {
     char *family;
     char *user_defined_id;
     char *version;
-    const char *block_type;  /**< "DB", "FB", "FC" or "OB" from the ClassId; NULL for another class (static) */
+    const char *block_type;  /**< "DB", "FB", "FC", "OB", "SFB" or "SFC"; NULL for another class (static) */
+    int is_failsafe;         /**< whether it is a block of the safety program */
     s7commplus_db_kind db_kind;
     char *db_type_name;      /**< the FB of an instance DB, or the UDT of a typed DB */
     int has_db_type_number;

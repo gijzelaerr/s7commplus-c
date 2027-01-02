@@ -62,6 +62,28 @@ int main() {
     }
     client.set_auto_reconnect(false);
 
+    // The program, CPU and job functions.
+    try {
+        client.read_text_lists();
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+    try {
+        client.create_trace({"Motor", {1}, {2}, {3}, 1000});
+        CHECK(false);
+    } catch (const s7commplus::Error& error) {
+        CHECK(error.status() == S7COMMPLUS_ERR_NOT_CONNECTED);
+    }
+    s7commplus::TextLists lists;
+    CHECK(lists.set_name("Modes", 2) && lists.c().name_count == 1 && !lists.find("Modes", 1, 1031));
+    s7commplus::TextLists moved_lists = std::move(lists);
+    CHECK(moved_lists.c().name_count == 1);
+    CHECK(!s7commplus::decode_alarm_hmi_info({1, 2}));
+    s7commplus::BlockWatchResult report;
+    report.data.assign(4, 0);
+    CHECK(!report.point(100));
+
     const std::vector<std::uint8_t> encoded = s7commplus::encode_number(S7COMMPLUS_DT_DINT, static_cast<std::uint64_t>(-2));
     auto decoded = s7commplus::decode_pvalue(encoded.data(), encoded.size());
     CHECK(decoded.consumed == encoded.size());

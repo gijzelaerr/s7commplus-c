@@ -68,6 +68,12 @@ struct AlarmText {
     std::string info_text;
     std::string alarm_text;
     std::vector<std::string> additional_texts;  ///< text ids 3 to 11
+
+    static AlarmText from(const s7commplus_alarm_text& t) {
+        AlarmText out{t.language_id, t.info_text, t.alarm_text, {}};
+        for (const char* extra : t.additional_texts) out.additional_texts.emplace_back(extra);
+        return out;
+    }
 };
 
 struct AlarmValue {
@@ -105,12 +111,7 @@ struct Alarm {
             const auto& v = a.associated_values[i];
             out.associated_values.push_back({v.root_id, std::vector<std::uint8_t>(v.data, v.data + v.size)});
         }
-        for (std::size_t i = 0; i < a.text_count; i++) {
-            const auto& t = a.texts[i];
-            AlarmText text{t.language_id, t.info_text, t.alarm_text, {}};
-            for (const char* extra : t.additional_texts) text.additional_texts.emplace_back(extra);
-            out.texts.push_back(std::move(text));
-        }
+        for (std::size_t i = 0; i < a.text_count; i++) out.texts.push_back(AlarmText::from(a.texts[i]));
         return out;
     }
 };

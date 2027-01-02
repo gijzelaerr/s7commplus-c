@@ -202,8 +202,8 @@ static void test_placeholders(void) {
     for (size_t i = 0; i < sizeof PLACEHOLDERS / sizeof PLACEHOLDERS[0]; i++) {
         s7cp_buf out;
         s7cp_buf_init(&out);
-        s7cp_interpolate_alarm_text(&out, PLACEHOLDERS[i].text, strlen(PLACEHOLDERS[i].text), values,
-                                    sizeof values / sizeof values[0]);
+        s7cp_fill_alarm_text(&out, PLACEHOLDERS[i].text, strlen(PLACEHOLDERS[i].text), values,
+                                    sizeof values / sizeof values[0], NULL, 0);
         int same = out.size == strlen(PLACEHOLDERS[i].expected) && memcmp(out.data, PLACEHOLDERS[i].expected, out.size) == 0;
         if (!same) fprintf(stderr, "placeholder case %zu: got '%.*s'\n", i, (int)out.size, (const char *)out.data);
         CHECK(same);
@@ -222,7 +222,7 @@ static void test_robustness(void) {
             CHECK(consumed <= cut);
             s7commplus_alarm_notification_free(n);
         }
-        if (s7cp_decode_alarm_notification(data, cut, 1, NULL, 0, &n, &consumed) == S7COMMPLUS_OK) {
+        if (s7cp_decode_alarm_notification(data, cut, 1, NULL, 0, NULL, &n, &consumed) == S7COMMPLUS_OK) {
             s7commplus_alarm_notification_free(n);
         }
     }
@@ -232,7 +232,7 @@ static void test_robustness(void) {
             data[at] = (uint8_t)value;
             s7commplus_alarm_notification *n = NULL;
             size_t consumed;
-            if (s7cp_decode_alarm_notification(data, size, 1, NULL, 0, &n, &consumed) == S7COMMPLUS_OK) {
+            if (s7cp_decode_alarm_notification(data, size, 1, NULL, 0, NULL, &n, &consumed) == S7COMMPLUS_OK) {
                 s7commplus_alarm_notification_free(n);
             }
             s7commplus_notification *d = NULL;

@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "codec.h"
+#include "s7commplus/program.h"
 #include "text.h"
 
 #define ALARM_CLASS_ID 2681u
@@ -235,13 +236,15 @@ static int alarm_field(const s7cp_tree *tree, size_t first, size_t end, uint32_t
 
 /* --- Associated values and text placeholders (alarm._decode_associated_value) --- */
 
-enum { PY_NONE, PY_STR, PY_BOOL, PY_INT, PY_FLOAT };
+/* PY_UNSIGNED is an integer whose bits are unsigned, PY_BYTES `size` bytes of a value as such. */
+enum { PY_NONE, PY_STR, PY_BOOL, PY_INT, PY_FLOAT, PY_UNSIGNED, PY_BYTES };
 
 typedef struct pyvalue {
     int type;
     s7cp_buf text; /* PY_STR: UTF-8 */
     int64_t integer;
     double real;
+    size_t size; /* PY_BYTES */
 } pyvalue;
 
 static uint64_t be(const uint8_t *data, size_t size) {
@@ -378,6 +381,8 @@ static void py_str(s7cp_buf *out, const pyvalue *value) {
     } else if (value->type == PY_BOOL) {
         if (value->integer) s7cp_buf_append(out, "True", 4);
         else s7cp_buf_append(out, "False", 5);
+    } else if (value->type == PY_UNSIGNED) {
+        append_int(out, 0, (uint64_t)value->integer);
     } else if (value->type == PY_INT) {
         append_int(out, value->integer < 0, value->integer < 0 ? 0u - (uint64_t)value->integer : (uint64_t)value->integer);
     } else {
@@ -559,7 +564,7 @@ static int python_format(s7cp_buf *out, const char *text, size_t size, const pyv
                 if (format.precision > 4096) return 0;
             }
         }
-        while (at < size && (text[at] == 'h' || text[at] == 'l' || text[at] == 'L')) at++;
+        if (at < size && (text[at] == 'h' || text[at] == 'l' || text[at] == 'L')) at++;
         if (at >= size || used) return 0;
         char conversion = text[at++];
         used = 1;
@@ -573,7 +578,10 @@ static int python_format(s7cp_buf *out, const char *text, size_t size, const pyv
         case 'X': {
             int negative;
             uint64_t magnitude;
-            if (value->type == PY_INT || value->type == PY_BOOL) {
+            if (value->type == PY_UNSIGNED) {
+                negative = 0;
+                magnitude = (uint64_t)value->integer;
+            } else if (value->type == PY_INT || value->type == PY_BOOL) {
                 negative = value->integer < 0;
                 magnitude = negative ? 0u - (uint64_t)value->integer : (uint64_t)value->integer;
             } else if (value->type == PY_FLOAT && (conversion == 'd' || conversion == 'i' || conversion == 'u')) {
@@ -609,7 +617,7 @@ static int python_format(s7cp_buf *out, const char *text, size_t size, const pyv
         case 'c': {
             s7cp_buf body;
             s7cp_buf_init(&body);
-            if (value->type == PY_INT || value->type == PY_BOOL) {
+            if (value->type == PY_INT || value->type == PY_BOOL || value->type == PY_UNSIGNED) {
                 if (value->integer < 0 || value->integer > 0x10FFFF) return 0;
                 put_code_point(&body, (uint32_t)value->integer);
             } else if (value->type == PY_STR && utf8_length(value->text.data, value->text.size) == 1) {
@@ -643,51 +651,268 @@ static int python_format(s7cp_buf *out, const char *text, size_t size, const pyv
     return used;
 }
 
-void s7cp_interpolate_alarm_text(s7cp_buf *out, const char *text, size_t size, const s7commplus_alarm_value *values,
-                                 size_t value_count) {
+/* --- The tokens of alarm texts (alarm._interpolate_associated_values) --- */
+
+/* How deep texts of text lists may use other text lists, and how many texts one alarm text
+ * may look up. */
+#define MAX_TEXT_LIST_DEPTH 8u
+#define MAX_TEXT_LIST_LOOKUPS 1000u
+
+/* An alarm of a Program_Alarm has one typed value per number, as in @1%d@. A system
+ * diagnostics alarm has one block of bytes instead: untyped BLOBs, of which the second holds
+ * them, and @3W%d@ is its third word. */
+typedef struct filler {
+    const s7commplus_alarm_value *values;
+    size_t count;
+    int packed; /* values[1] holds the bytes */
+    const s7commplus_text_lists *lists;
+    uint32_t language;
+    unsigned lookups;
+} filler;
+
+/* The size of an element type a token can name, as in @5W%d@; 0 for none. */
+static size_t element_size(char element) {
+    switch (element) {
+    case 'B':
+    case 'C':
+    case 'Y': return 1;
+    case 'W':
+    case 'I': return 2;
+    case 'D':
+    case 'X':
+    case 'R': return 4;
+    case 'O': return 8;
+    default: return 0;
+    }
+}
+
+static int is_digit(char c) { return c >= '0' && c <= '9'; }
+static int is_letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
+/* Value `index`: the bytes of an integer or of an element of the packed values, else what
+ * decode_associated gives; PY_NONE without one. */
+static void filler_value(const filler *f, size_t index, char element, pyvalue *out) {
+    size_t size = element_size(element);
+    memset(out, 0, sizeof *out);
+    s7cp_buf_init(&out->text);
+    if (f->packed) {
+        const s7commplus_alarm_value *bytes = &f->values[1];
+        if (size == 0 || index < 1 || index > bytes->size / size) return;
+        out->type = PY_BYTES;
+        out->size = size;
+        out->integer = (int64_t)be(bytes->data + (index - 1) * size, size);
+        return;
+    }
+    if (index >= f->count) return;
+    decode_associated(&f->values[index], out);
+    if (size != 0 && (out->type == PY_INT || out->type == PY_BOOL)) {
+        out->type = PY_BYTES;
+        out->size = size;
+        if (size < 8) out->integer &= ((int64_t)1 << 8 * size) - 1;
+    }
+}
+
+/* A value as the unsigned number of its bytes; 0 for one that is no integer. */
+static int filler_unsigned(const filler *f, const pyvalue *value, size_t index, uint64_t *number) {
+    if (value->type != PY_BYTES && value->type != PY_BOOL && value->type != PY_INT) return 0;
+    *number = (uint64_t)value->integer;
+    if (value->type == PY_INT && value->integer < 0) {
+        size_t size = f->values[index].size;
+        if (size < 8) *number &= ((uint64_t)1 << 8 * size) - 1;
+    }
+    return 1;
+}
+
+static const char *find_list_text(const s7commplus_text_lists *lists, uint64_t number, uint64_t value, uint32_t language) {
+    return number > 0xffff || value > 0xffff
+               ? NULL
+               : s7commplus_text_lists_find(lists, (uint16_t)number, (uint16_t)value, language);
+}
+
+static void fill_text(filler *f, s7cp_buf *out, const char *text, size_t size, unsigned depth);
+
+/* A token that names a text list: @1%t#280K@ uses list 280, @1W%t#7W@ the list whose number
+ * is in word 7 and @1%t#Name@ a named one. */
+static int fill_listed(filler *f, s7cp_buf *out, size_t index, char element, const char *name, size_t size,
+                       unsigned depth) {
+    pyvalue value;
+    uint64_t key = 0;
+    filler_value(f, index, element, &value);
+    int known = filler_unsigned(f, &value, index, &key);
+    s7cp_buf_free(&value.text);
+    if (f->lists == NULL || !known || depth >= MAX_TEXT_LIST_DEPTH || f->lookups >= MAX_TEXT_LIST_LOOKUPS) return 0;
+    f->lookups++;
+    const char *found = NULL;
+    size_t digits = 0;
+    uint64_t number = 0;
+    while (digits < size && digits < 9 && is_digit(name[digits])) number = number * 10 + (uint64_t)(name[digits++] - '0');
+    char of = digits + 1 == size ? name[digits] : '\0';
+    if (digits > 0 && (digits == size || (of != '\0' && strchr("BCDIWXYK", of) != NULL))) {
+        if (of != '\0' && of != 'K') {
+            size_t at = (size_t)number;
+            filler_value(f, at, of, &value);
+            known = filler_unsigned(f, &value, at, &number);
+            s7cp_buf_free(&value.text);
+            if (!known) return 0;
+        }
+        found = find_list_text(f->lists, number, key, f->language);
+    } else {
+        for (size_t at = 0; at < f->lists->name_count; at++) {
+            const s7commplus_text_list_name *entry = &f->lists->names[at];
+            if (strlen(entry->name) == size && memcmp(entry->name, name, size) == 0) {
+                found = find_list_text(f->lists, entry->number, key, f->language);
+                break;
+            }
+        }
+    }
+    if (found == NULL) return 0;
+    fill_text(f, out, found, strlen(found), depth + 1);
+    return 1;
+}
+
+/* The letter of the first conversion in a format, or 0. */
+static char conversion_kind(const char *text, size_t size) {
+    for (size_t start = 0; start < size; start++) {
+        if (text[start] != '%') continue;
+        size_t at = start + 1;
+        while (at < size && strchr("-+ #0", text[at]) != NULL && text[at] != '\0') at++;
+        while (at < size && is_digit(text[at])) at++;
+        if (at < size && text[at] == '.') {
+            at++;
+            while (at < size && is_digit(text[at])) at++;
+        }
+        if (at + 1 < size && (text[at] == 'h' || text[at] == 'l' || text[at] == 'L') && is_letter(text[at + 1])) at++;
+        if (at < size && is_letter(text[at])) return text[at];
+    }
+    return 0;
+}
+
+/* Whether a conversion has a width or precision of four digits or more: no alarm text has
+ * one, and it would make a string of that size. */
+static int huge_conversion(const char *text, size_t size) {
+    unsigned run = 0;
+    int inside = 0;
+    for (size_t at = 0; at < size; at++) {
+        if (text[at] == '%') inside = 1, run = 0;
+        else if (is_letter(text[at])) inside = 0;
+        else if (!is_digit(text[at])) run = 0;
+        else if (inside && ++run == 4) return 1;
+    }
+    return 0;
+}
+
+/* %x, %X and %b with at most a width, padded with zeros: system diagnostics texts show a MAC
+ * address as @35Y%2X@-@36Y%2X@. */
+static int hex_or_binary(s7cp_buf *out, const char *text, size_t size, uint64_t number) {
+    size_t at = 1, width = 0;
+    while (at < size && at < 4 && is_digit(text[at])) width = width * 10 + (size_t)(text[at++] - '0');
+    if (at + 1 != size || (text[at] != 'x' && text[at] != 'X' && text[at] != 'b')) return 0;
+    const char *alphabet = text[at] == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+    unsigned base = text[at] == 'b' ? 2 : 16;
+    char digits[64];
+    size_t count = 0;
+    do digits[count++] = alphabet[number % base];
+    while ((number /= base) != 0);
+    for (size_t pad_at = count; pad_at < width; pad_at++) s7cp_buf_u8(out, '0');
+    while (count > 0) s7cp_buf_u8(out, (uint8_t)digits[--count]);
+    return 1;
+}
+
+/* A value as the conversion of a token shows it; 0 when it cannot be shown. */
+static int fill_shown(const filler *f, s7cp_buf *out, pyvalue *value, size_t index, char element, const char *text,
+                      size_t size) {
+    char kind = conversion_kind(text, size);
+    uint64_t number = 0;
+    if (kind == 0 || huge_conversion(text, size)) return 0;
+    int integer = filler_unsigned(f, value, index, &number);
+    int bytes = value->type == PY_BYTES;
+    if (integer && strchr("xXbuo", kind) != NULL) {
+        if (hex_or_binary(out, text, size, number)) return 1;
+        value->type = PY_UNSIGNED;
+    } else if (bytes && strchr("eEfFgG", kind) != NULL) {
+        if (element == 'O') {
+            memcpy(&value->real, &number, sizeof value->real);
+        } else if (element == 'R' || element == 'X' || element == 'D') {
+            uint32_t bits = (uint32_t)number;
+            float real;
+            memcpy(&real, &bits, sizeof real);
+            value->real = real;
+        } else {
+            return 0;
+        }
+        value->type = PY_FLOAT;
+    } else if (bytes && kind == 's') {
+        uint8_t raw[8];
+        size_t first = 0, end = value->size;
+        for (size_t at = 0; at < value->size; at++) {
+            raw[at] = (uint8_t)(number >> 8 * (value->size - 1 - at));
+            if (raw[at] < 0x20 || (raw[at] >= 0x7f && raw[at] <= 0xa0) || raw[at] == 0xad) raw[at] = ' ';
+        }
+        while (first < end && raw[first] == ' ') first++;
+        while (end > first && raw[end - 1] == ' ') end--;
+        s7cp_utf8_from_latin1(&value->text, raw + first, end - first);
+        value->type = PY_STR;
+    } else if (bytes && (kind == 'd' || kind == 'i')) {
+        if (value->size < 8 && (number >> (8 * value->size - 1)) != 0) number |= ~(((uint64_t)1 << 8 * value->size) - 1);
+        value->integer = (int64_t)number;
+        value->type = PY_INT;
+    } else if (bytes) {
+        value->type = PY_UNSIGNED;
+    }
+    if (value->type == PY_UNSIGNED) value->integer = (int64_t)number;
+    s7cp_buf shown;
+    s7cp_buf_init(&shown);
+    int done = python_format(&shown, text, size, value);
+    if (done) s7cp_buf_append(out, shown.data, shown.size);
+    s7cp_buf_free(&shown);
+    return done;
+}
+
+/* Replace the tokens of a text; one that cannot be filled in stays as it is. */
+static void fill_text(filler *f, s7cp_buf *out, const char *text, size_t size, unsigned depth) {
     size_t at = 0;
     while (at < size) {
         if (text[at] != '@') {
             s7cp_buf_u8(out, (uint8_t)text[at++]);
             continue;
         }
-        /* @(\d+)(%[^@]+)@ */
-        size_t digits = at + 1;
-        while (digits < size && text[digits] >= '0' && text[digits] <= '9') digits++;
-        size_t percent = digits;
+        /* @(\d{1,9})([BCDIORTWXY]?)(%[^@]+)@ */
+        size_t percent = at + 1, index = 0;
+        while (percent < size && percent < at + 10 && is_digit(text[percent])) {
+            index = index * 10 + (size_t)(text[percent++] - '0');
+        }
+        int numbered = percent > at + 1;
+        char element = '\0';
+        if (percent < size && text[percent] != '\0' && strchr("BCDIORTWXY", text[percent]) != NULL) element = text[percent++];
         size_t close = percent + 1;
         while (close < size && text[close] != '@') close++;
-        if (digits == at + 1 || percent >= size || text[percent] != '%' || close >= size || close == percent + 1) {
+        if (!numbered || percent >= size || text[percent] != '%' || close >= size || close == percent + 1) {
             s7cp_buf_u8(out, '@');
             at++;
             continue;
         }
-        size_t index = 0;
-        int overflow = 0;
-        for (size_t digit = at + 1; digit < digits; digit++) {
-            if (index > (SIZE_MAX - 9) / 10) overflow = 1;
-            else index = index * 10 + (size_t)(text[digit] - '0');
-        }
+        const char *format = text + percent;
+        size_t format_size = close - percent, digits = 1;
+        while (digits < format_size && is_digit(format[digits])) digits++;
         int done = 0;
-        if (!overflow && index < value_count) {
+        if (digits + 2 < format_size && format[digits] == 't' && format[digits + 1] == '#') {
+            done = fill_listed(f, out, index, element, format + digits + 2, format_size - digits - 2, depth);
+        } else {
             pyvalue value;
-            memset(&value, 0, sizeof value);
-            s7cp_buf_init(&value.text);
-            decode_associated(&values[index], &value);
-            if (value.type != PY_NONE) {
-                s7cp_buf formatted;
-                s7cp_buf_init(&formatted);
-                if (python_format(&formatted, text + percent, close - percent, &value)) {
-                    s7cp_buf_append(out, formatted.data, formatted.size);
-                    done = 1;
-                }
-                s7cp_buf_free(&formatted);
-            }
+            filler_value(f, index, element, &value);
+            if (value.type != PY_NONE) done = fill_shown(f, out, &value, index, element, format, format_size);
             s7cp_buf_free(&value.text);
         }
         if (!done) s7cp_buf_append(out, text + at, close + 1 - at);
         at = close + 1;
     }
+}
+
+void s7cp_fill_alarm_text(s7cp_buf *out, const char *text, size_t size, const s7commplus_alarm_value *values,
+                          size_t value_count, const s7commplus_text_lists *lists, uint32_t language) {
+    filler f = {values, value_count, value_count > 1, lists, language, 0};
+    for (size_t index = 0; index < value_count; index++) f.packed = f.packed && values[index].root_id == 0;
+    fill_text(&f, out, text, size, 0);
 }
 
 /* --- Alarms --- */
@@ -748,9 +973,40 @@ typedef struct text_entry {
     size_t size;
 } text_entry;
 
+/* The language id of alarm texts that hold for every language. */
+#define INVARIANT_LANGUAGE 127u
+
+static int has_language(const text_entry *entries, size_t count, uint32_t language) {
+    for (size_t index = 0; index < count; index++) {
+        if (entries[index].key >> 16 == language) return 1;
+    }
+    return 0;
+}
+
+/* Add the texts for every language, which only text lists translate, once for each project
+ * language without texts of its own. 0 when out of memory. */
+static int translate_invariant(text_entry **entries, size_t *count, const s7commplus_text_lists *lists) {
+    size_t known = *count, invariant = 0;
+    for (size_t index = 0; index < known; index++) invariant += (*entries)[index].key >> 16 == INVARIANT_LANGUAGE;
+    if (invariant == 0) return 1;
+    for (size_t at = 0; at < lists->language_count; at++) {
+        uint32_t language = lists->languages[at];
+        if (language > 0xffff || has_language(*entries, *count, language)) continue;
+        text_entry *grown = realloc(*entries, (*count + invariant) * sizeof *grown);
+        if (grown == NULL) return 0;
+        *entries = grown;
+        for (size_t index = 0; index < known; index++) {
+            if (grown[index].key >> 16 != INVARIANT_LANGUAGE) continue;
+            grown[*count] = grown[index];
+            grown[(*count)++].key = language << 16 | (grown[index].key & 0xFFFFu);
+        }
+    }
+    return 1;
+}
+
 /* The alarm's texts (alarm._alarm_texts): a sparse BLOB array keyed by language << 16 | text id. */
 static s7commplus_status alarm_texts(s7commplus_alarm *alarm, const s7cp_value *value, const uint32_t *language_ids,
-                                     size_t language_count, int raw) {
+                                     size_t language_count, const s7commplus_text_lists *lists, int raw) {
     if (value->kind != S7CP_VALUE_SPARSE || value->datatype != S7COMMPLUS_DT_BLOB || value->count == 0) {
         return S7COMMPLUS_OK;
     }
@@ -769,6 +1025,10 @@ static s7commplus_status alarm_texts(s7commplus_alarm *alarm, const s7cp_value *
         entries[index].data = element.data;
         entries[index].size = element.size;
         if (index == entry_count) entry_count++;
+    }
+    if (lists != NULL && !translate_invariant(&entries, &entry_count, lists)) {
+        free(entries);
+        return S7COMMPLUS_ERR_NO_MEMORY;
     }
     s7commplus_status status = S7COMMPLUS_OK;
     alarm->texts = calloc(entry_count ? entry_count : 1, sizeof *alarm->texts);
@@ -798,8 +1058,8 @@ static s7commplus_status alarm_texts(s7commplus_alarm *alarm, const s7cp_value *
             }
         } else {
             s7cp_utf8_lossy(&decoded, entries[index].data, entries[index].size);
-            s7cp_interpolate_alarm_text(&filled, (const char *)decoded.data, decoded.size, alarm->associated_values,
-                                        alarm->associated_value_count);
+            s7cp_fill_alarm_text(&filled, (const char *)decoded.data, decoded.size, alarm->associated_values,
+                                 alarm->associated_value_count, lists, language);
         }
         s7cp_buf_free(&decoded);
         free(*target);
@@ -822,7 +1082,8 @@ static s7commplus_status alarm_texts(s7commplus_alarm *alarm, const s7cp_value *
 
 /* One alarm-class object (alarm._alarm_from_object). */
 static s7commplus_status build_alarm(const s7cp_tree *tree, size_t first, size_t end, const uint32_t *language_ids,
-                                     size_t language_count, int raw, s7commplus_alarm *alarm) {
+                                     size_t language_count, const s7commplus_text_lists *lists, int raw,
+                                     s7commplus_alarm *alarm) {
     memset(alarm, 0, sizeof *alarm);
     int64_t *fields[4] = {&alarm->all_states_info, &alarm->domain, &alarm->message_type, &alarm->sequence_counter};
     for (size_t field = 0; field < 5; field++) {
@@ -901,7 +1162,7 @@ static s7commplus_status build_alarm(const s7cp_tree *tree, size_t first, size_t
     }
     at = find_attribute(tree, first, end, ID_ALARM_TEXTS);
     if (at != end && tree->items[at].kind == S7CP_ITEM_ATTRIBUTE) {
-        S7CP_TRY(alarm_texts(alarm, &tree->items[at].value, language_ids, language_count, raw));
+        S7CP_TRY(alarm_texts(alarm, &tree->items[at].value, language_ids, language_count, lists, raw));
     }
     return S7COMMPLUS_OK;
 }
@@ -911,7 +1172,8 @@ static int is_alarm_object(const s7cp_tree *tree) {
 }
 
 s7commplus_status s7cp_alarms_from_trees(const s7cp_tree *trees, size_t count, const uint32_t *language_ids,
-                                         size_t language_count, s7commplus_alarm **alarms, size_t *alarm_count) {
+                                         size_t language_count, const s7commplus_text_lists *lists,
+                                         s7commplus_alarm **alarms, size_t *alarm_count) {
     *alarms = NULL;
     *alarm_count = 0;
     size_t wanted = 0;
@@ -923,7 +1185,7 @@ s7commplus_status s7cp_alarms_from_trees(const s7cp_tree *trees, size_t count, c
     for (size_t index = 0; index < count; index++) {
         if (!is_alarm_object(&trees[index])) continue;
         s7commplus_status status =
-            build_alarm(&trees[index], 0, object_end(&trees[index], 0), language_ids, language_count, 0, &list[built]);
+            build_alarm(&trees[index], 0, object_end(&trees[index], 0), language_ids, language_count, lists, 0, &list[built]);
         built++;
         if (status != S7COMMPLUS_OK) {
             s7cp_alarm_list_free(list, built);
@@ -1000,6 +1262,7 @@ static uint32_t parts_subscription_id(const alarm_parts *parts) {
 
 s7commplus_status s7cp_decode_alarm_notification(const uint8_t *data, size_t size, int lenient,
                                                  const uint32_t *language_ids, size_t language_count,
+                                                 const s7commplus_text_lists *lists,
                                                  s7commplus_alarm_notification **notification, size_t *consumed) {
     s7cp_reader reader = s7cp_reader_make(data, size);
     alarm_parts parts;
@@ -1016,8 +1279,8 @@ s7commplus_status s7cp_decode_alarm_notification(const uint8_t *data, size_t siz
             result->change_counter = parts.h.change_counter;
             result->has_timestamp = parts.h.has_timestamp;
             result->timestamp_us = parts.h.timestamp;
-            status = s7cp_alarms_from_trees(parts.trees, parts.tree_count, language_ids, language_count, &result->alarms,
-                                            &result->alarm_count);
+            status = s7cp_alarms_from_trees(parts.trees, parts.tree_count, language_ids, language_count, lists,
+                                            &result->alarms, &result->alarm_count);
             if (status == S7COMMPLUS_OK) {
                 *notification = result;
                 if (consumed != NULL) *consumed = reader.offset;
@@ -1034,7 +1297,7 @@ s7commplus_status s7commplus_decode_alarm_notification(const uint8_t *data, size
                                                        size_t language_count,
                                                        s7commplus_alarm_notification **notification, size_t *consumed) {
     if (notification == NULL) return S7COMMPLUS_ERR_ARGUMENT;
-    return s7cp_decode_alarm_notification(data, size, 0, language_ids, language_count, notification, consumed);
+    return s7cp_decode_alarm_notification(data, size, 0, language_ids, language_count, NULL, notification, consumed);
 }
 
 void s7commplus_alarm_notification_free(s7commplus_alarm_notification *notification) {
@@ -1113,7 +1376,7 @@ s7commplus_status s7cp_alarm_records_oracle_text(const uint8_t *data, size_t siz
         }
         size_t end = object_end(&tree, 0);
         s7commplus_alarm alarm;
-        status = build_alarm(&tree, 0, end, NULL, 0, 1, &alarm);
+        status = build_alarm(&tree, 0, end, NULL, 0, NULL, 1, &alarm);
         if (status == S7COMMPLUS_OK) {
             if (!first_record) s7cp_buf_u8(out, ';');
             first_record = 0;

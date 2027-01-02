@@ -68,7 +68,20 @@ typedef struct s7commplus_variable {
     uint32_t string_length;
     s7commplus_dimension *dimensions; /**< of every array on the path, outermost first */
     size_t dimension_count;
+    /** The flags of the block's own member that holds the tag, which TIA Portal's interface
+     * columns set; see s7commplus_variable_retain and the functions after it. */
+    uint16_t attribute_flags;
+    uint8_t bitoffset_flags; /**< see attribute_flags */
 } s7commplus_variable;
+
+/** Whether the tag keeps its value when the CPU restarts ("Retain"). */
+int s7commplus_variable_retain(const s7commplus_variable *variable);
+/** Whether HMIs and other clients may read the tag ("Accessible from HMI/OPC UA"). */
+int s7commplus_variable_accessible(const s7commplus_variable *variable);
+/** Whether HMIs and other clients may write the tag ("Writable from HMI/OPC UA"). */
+int s7commplus_variable_writable(const s7commplus_variable *variable);
+/** Whether the tag is shown in lists of an HMI ("Visible in HMI engineering"). */
+int s7commplus_variable_visible(const s7commplus_variable *variable);
 
 void s7commplus_variables_free(s7commplus_variable *variables, size_t count);
 

@@ -464,6 +464,7 @@ typedef struct walker {
     s7commplus_variable *out;
     size_t out_count, out_capacity;
     size_t nodes;
+    const s7commplus_vartype *declared; /* the member of the root that is being walked */
     s7commplus_status status;
 } walker;
 
@@ -545,6 +546,8 @@ static void emit(walker *w, const s7commplus_vartype *vte, const offset_info *oi
     v->softdatatype = vte->softdatatype;
     v->symbol_crc = vte->symbol_crc;
     v->string_length = oi->unspecified1;
+    v->attribute_flags = w->declared->attribute_flags;
+    v->bitoffset_flags = w->declared->bitoffset_flags;
     if (kind == NODE_ARRAY) {
         v->opt_address = opt_off, v->nonopt_address = nonopt_off;
     } else {
@@ -699,10 +702,17 @@ static void walk_member(walker *w, const s7commplus_vartype *vte, const s7commpl
 
 static void walk_members(walker *w, const ti_object *type, uint64_t opt_off, uint64_t nonopt_off, unsigned depth) {
     for (size_t i = 0; i < type->vartype_count && w->status == S7COMMPLUS_OK; i++) {
+        if (depth == 0) w->declared = &type->vartypes[i];
         walk_member(w, &type->vartypes[i], i < type->varname_count ? &type->varnames[i] : NULL, opt_off, nonopt_off,
                     depth);
     }
 }
+
+/* s7commplus DeclaredFlags (#357), from TIA Portal's interface columns compared with the PLC's flags. */
+int s7commplus_variable_retain(const s7commplus_variable *v) { return (v->bitoffset_flags & 0x80u) != 0; }
+int s7commplus_variable_accessible(const s7commplus_variable *v) { return (v->attribute_flags & 0x200u) != 0; }
+int s7commplus_variable_writable(const s7commplus_variable *v) { return (v->attribute_flags & 0x600u) == 0x200u; }
+int s7commplus_variable_visible(const s7commplus_variable *v) { return (v->attribute_flags & 0xa00u) == 0xa00u; }
 
 void s7commplus_variables_free(s7commplus_variable *variables, size_t count) {
     if (variables == NULL) return;
@@ -881,7 +891,7 @@ int s7cp_find_type_info_time(const uint8_t *payload, size_t size, uint32_t relat
 #define ID_BLOCK_UNLINKED 0x9DFu
 
 typedef struct open_object {
-    uint32_t rid, class_id;
+    uint32_t rid, class_id, class_flags;
     char *name;
     int has_block_number;
     uint32_t block_number;
@@ -932,7 +942,7 @@ s7commplus_status s7cp_parse_program_objects(const uint8_t *payload, size_t size
             uint32_t ignored;
             s7cp_read_u32(&reader, &object.rid);
             status = s7cp_read_vlq_u32(&reader, &object.class_id);
-            if (status == S7COMMPLUS_OK) status = s7cp_read_vlq_u32(&reader, &ignored);
+            if (status == S7COMMPLUS_OK) status = s7cp_read_vlq_u32(&reader, &object.class_flags);
             if (status == S7COMMPLUS_OK) status = s7cp_read_vlq_u32(&reader, &ignored);
             if (status != S7COMMPLUS_OK) break;
             if (depth == stack_capacity) {
@@ -961,6 +971,7 @@ s7commplus_status s7cp_parse_program_objects(const uint8_t *payload, size_t size
             s7commplus_program_object *done = &out[used++];
             done->rid = object->rid;
             done->class_id = object->class_id;
+            done->class_flags = object->class_flags;
             done->has_block_number = object->has_block_number;
             done->block_number = object->block_number;
             done->has_language = object->has_language;

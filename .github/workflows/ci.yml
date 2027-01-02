@@ -17,7 +17,7 @@ permissions:
 
 env:
   # The gijzelaerr/s7commplus-python commit whose emulator the integration tests run against.
-  S7COMMPLUS_EMULATOR_PIN: 7e7812fe212c6a691f262daf8d4b602b07313a99
+  S7COMMPLUS_EMULATOR_PIN: 052deb7e81319e39162226eed99d763063e4dacb
 
 jobs:
   build-and-test:

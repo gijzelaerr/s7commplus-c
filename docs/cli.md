@@ -26,6 +26,7 @@ so it stays out of the process list.
 | `--max-items N`, `--max-bytes N` | batch limits for multi-item requests |
 | `--max-parallel N` | requests of one large read on their way at once (default 8) |
 | `--session-key-fingerprint FF:HHHHHHHHHHHHHHHH` | public key for a SessionKey PLC that names only its key family |
+| `--session-role N` | the ServerSession role to ask for: 1 is TIA Portal's, 2 an HMI's (default: none) |
 | `--zlib-dicts DIR` | load the preset dictionaries for `explore-xml` from this directory |
 
 ## Commands
@@ -44,7 +45,7 @@ so it stays out of the process list.
 | `read-value NAME`, `write-value NAME VALUE` | a tag's typed value (`true`, `-5`, `1.5`, text, `2024-02-29`, `2024-02-29T13:45:30.123`) |
 | `explore ID [ATTR,...]` | hex of the reply |
 | `explore-xml ID [ATTR,...]` | the decompressed XML of the reply, or `none` |
-| `block-properties TYPE NAME\|NUMBER` | `FIELD<TAB>VALUE` lines; `TYPE` is `DB`, `FB`, `FC` or `OB` |
+| `block-properties TYPE NAME\|NUMBER` | `FIELD<TAB>VALUE` lines; `TYPE` is `DB`, `FB`, `FC`, `OB`, `SFB` or `SFC` |
 | `comments [NAME...]` | every `NAME<TAB>LANGUAGE<TAB>TEXT`, or `NAME<TAB>TEXT` (`-` for none) for each name asked; tabs, newlines and backslashes escaped |
 | `objects`, `datablocks` | one line per block: RID, class, number, name |
 | `browse` | one line per tag: name, access sequence, datatype, offsets, CRC, string length, dimensions |
@@ -65,7 +66,27 @@ so it stays out of the process list.
 | `set-state STOP\|RUN [TIMEOUT_MS]` | change the operating state and wait |
 | `time`, `set-time NANOSECONDS` | the PLC clock, ns since 1970 UTC |
 | `identification` | the I&M fields and module name, `-` where refused or empty |
+| `text-lists [LCID...]` | `name<TAB>NAME<TAB>NUMBER` for the named text lists, then number, LCID, value and text |
+| `languages` | the project languages (LCIDs) |
+| `alarm-texts [LCID...]` | the texts of every alarm the PLC can raise: id, LCID, kind, text |
+| `alarm-classes` | the alarm classes with their names |
+| `alarm-messages` | the active alarms with class, producer and priority, and their texts with the text lists filled in |
+| `program-structure` | the blocks and tag tables with their TIA Portal folders |
+| `tag-details` | per tag: name, retain, accessible, writable, visible |
+| `cycle-time`, `memory-usage`, `limits` | the CPU's cycle times (ns), memories (total and used bytes) and communication limits |
+| `snapshot DB` | every value of a data block, read at once |
+| `traces`, `stored-traces` | the trace jobs, or the measurements saved on the memory card |
 | `session` | run the commands of each standard input line on one connection |
+
+These commands change the PLC and run only with `--allow-control` behind them:
+
+| Command | Effect |
+|---|---|
+| `load-snapshot DB TYPE-INFO STAMP CLASSIC RETAIN VOLATILE` | write what `snapshot` printed over every value (needs `--session-role 1`) |
+| `reset-to-start-values DB` | write the start values over every value (needs `--session-role 1`) |
+| `create-trace NAME REQUEST TRIGGER INTERPRETATION SIZE` | install a trace job (hex byte strings) and print its id |
+| `enable-trace ID on\|off`, `delete-trace ID`, `delete-stored-trace ID` | |
+| `watch-block COUNT NAME REQUEST TRIGGER` | print COUNT reports of the values inside a running block |
 
 The full output formats are described at the top of [`tools/cli.c`](../tools/cli.c).
 Exit status: 0 on success, 1 on a failure, 2 on a usage error.

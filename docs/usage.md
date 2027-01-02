@@ -271,7 +271,25 @@ a symbolic read.
 `s7commplus_client_receive_alarm_notification()` follow alarms as they change, and
 `s7commplus_client_read_alarms()` reads the active alarms without a subscription. Alarm
 texts are UTF-8, in the languages you ask for, with their `@N%fmt@` placeholders filled
-from the alarm's values.
+from the alarm's values. Placeholders that name a text list (`@1%t#Modes@`) stay as they are
+unless you read the text lists first:
+
+```c
+#include <s7commplus/program.h>
+
+s7commplus_text_lists lists;
+s7commplus_alarms *alarms;
+if (s7commplus_read_text_lists(client, NULL, 0, &lists) == S7COMMPLUS_OK) {
+    if (s7commplus_client_read_alarms_with(client, NULL, 0, &lists, &alarms) == S7COMMPLUS_OK) {
+        /* ... */
+        s7commplus_alarms_free(alarms);
+    }
+    s7commplus_text_lists_clear(&lists);
+}
+```
+
+`s7commplus_read_alarm_texts()` reads the texts of every alarm the PLC can raise, and
+`s7commplus_read_alarm_classes()` the classes that `s7commplus_decode_alarm_hmi_info()` numbers.
 
 ## The CPU
 
@@ -299,6 +317,29 @@ report what the session negotiated.
 `s7commplus_set_operating_state(client, S7COMMPLUS_OPERATING_STATE_STOP, 20000)` stops the
 CPU and waits until it reports STOP. It stops or starts the PLC program: use it only where
 that is safe.
+
+`s7commplus/program.h` also has the CPU's cycle times (`s7commplus_read_cycle_time()`), memory usage
+(`s7commplus_read_memory_usage()`) and communication limits (`s7commplus_read_communication_limits()`),
+and the blocks in their TIA Portal folders (`s7commplus_read_program_structure()`).
+
+## Snapshots and traces
+
+```c
+#include <s7commplus/program.h>
+
+s7commplus_snapshot snapshot;
+if (s7commplus_take_snapshot(client, 5, &snapshot) == S7COMMPLUS_OK) {   /* every value of DB5 */
+    /* s7commplus_load_snapshot(client, &snapshot) writes them all back. */
+    s7commplus_snapshot_clear(&snapshot);
+}
+```
+
+`s7commplus_load_snapshot()` and `s7commplus_reset_to_start_values()` overwrite every value of the
+block and need a session with `options.session_role = 1`. An S7-1211C refused them with that role too.
+
+`s7commplus_read_traces()` and `s7commplus_read_stored_traces()` read the trace jobs and saved
+measurements. `s7commplus_create_trace()` and `s7commplus_create_block_watch()` install a job from
+the byte strings of one that TIA Portal made. They change the PLC and were never run on a real one.
 
 ## C++
 

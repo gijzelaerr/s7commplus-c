@@ -121,7 +121,7 @@ static void print_properties(const s7commplus_block_properties *p) {
     hex_text(p->datablock_type);
     putchar('|');
     number_field(p->has_type_info_rid, p->type_info_rid);
-    putchar('\n');
+    printf("|%d\n", p->is_failsafe != 0);
 }
 
 static void print_node(const s7cp_xml_node *node) {

@@ -240,6 +240,7 @@ void s7commplus_free(void *memory);
 typedef struct s7commplus_program_object {
     uint32_t rid;      /**< RelationId, e.g. 0x8A0E0001 for DB 1 */
     uint32_t class_id; /**< 2574 for a data block, 4600 for a technology object's data block */
+    uint32_t class_flags; /**< see s7commplus_program_object_is_failsafe */
     char *name;        /**< UTF-8, "" when the PLC sent none */
     int has_block_number;
     uint32_t block_number;
@@ -258,6 +259,10 @@ s7commplus_status s7commplus_list_datablocks(s7commplus_client *client, s7commpl
                                              size_t *count);
 void s7commplus_program_objects_free(s7commplus_program_object *objects, size_t count);
 int s7commplus_program_object_is_datablock(const s7commplus_program_object *object);
+/** "DB", "FB", "FC", "OB", "SFB" or "SFC", or NULL for an object that is no block. */
+const char *s7commplus_program_object_block_type(const s7commplus_program_object *object);
+/** Whether the object is a block of the safety program of a failsafe CPU. */
+int s7commplus_program_object_is_failsafe(const s7commplus_program_object *object);
 /** The block number: the one the PLC sent, else for a data block the low 16 bits of its
  * RID; 0 for an object that is not a block. */
 uint32_t s7commplus_program_object_number(const s7commplus_program_object *object);

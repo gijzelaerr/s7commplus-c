@@ -4,6 +4,7 @@
  *
  * Options: --version (print the version and exit), --tls, --auto-reconnect, --ca FILE, --cert FILE,
  *          --key FILE, --pin SHA256HEX, --timeout MS, --tsap NAME, --max-items N, --max-bytes N, --max-parallel N, --user NAME,
+ *          --session-role N (the role to ask for: 1 is what TIA Portal sends, 2 an HMI),
  *          --session-key-fingerprint FF:HHHHHHHHHHHHHHHH (the public key of a V1 SessionKey PLC
  *          that names only its key family), --zlib-dicts DIR (the preset dictionaries for
  *          explore-xml), --test-key2 HEX (emulator tests only)
@@ -16,7 +17,7 @@
  *   device                                 ORDER<TAB>FIRMWARE<TAB>NAME<TAB>FAMILY ("-" when unknown)
  *   session-info                           "oms SYSTEM PROJECT", "role 0x...", "roles 0x...",
  *                                          "secured yes|no" ("-" where the PLC sent none)
- *   block-properties TYPE NAME|NUMBER       a block's properties (TYPE: DB, FB, FC or OB), one
+ *   block-properties TYPE NAME|NUMBER       a block's properties (TYPE: DB, FB, FC, OB, SFB or SFC), one
  *                                          "FIELD<TAB>VALUE" line each, absent ones left out;
  *                                          title and comment lines carry LANGUAGE<TAB>TEXT
  *   comments [NAME...]                     the TIA comments (needs --zlib-dicts): without
@@ -86,6 +87,25 @@
  *                                          alarm id, state, name, all-states info, domain,
  *                                          message type, sequence counter, timestamp, then
  *                                          LCID=alarm text for each language
+ *   text-lists [LCID...]                   the text lists: "name<TAB>NAME<TAB>NUMBER" for the named
+ *                                          ones, then NUMBER, LCID, VALUE and TEXT
+ *   languages                              the project languages (LCIDs), one per line
+ *   alarm-texts [LCID...]                  the texts of every alarm: id, LCID, kind, text
+ *   alarm-classes                          the alarm classes with their names
+ *   alarm-messages                         the active alarms with their class, producer and
+ *                                          priority, and texts with the text lists filled in
+ *   program-structure                      the blocks and tag tables with their folders
+ *   tag-details                            per tag: name, retain, accessible, writable, visible
+ *   cycle-time, memory-usage, limits       one "NAME VALUE" line each (nanoseconds, bytes)
+ *   snapshot DB                            all values of a data block
+ *   traces, stored-traces                  the trace jobs, or the saved measurements
+ * These change the PLC and need --allow-control behind them:
+ *   load-snapshot DB TYPE-INFO STAMP CLASSIC RETAIN VOLATILE   what `snapshot` printed (needs
+ *                                          --session-role 1)
+ *   reset-to-start-values DB               (needs --session-role 1)
+ *   create-trace NAME REQUEST TRIGGER INTERPRETATION SIZE   prints the id of the job
+ *   enable-trace ID on|off, delete-trace ID, delete-stored-trace ID
+ *   watch-block COUNT NAME REQUEST TRIGGER COUNT reports of the values inside a block
  *   callback ID                            count ID's notifications with a subscription
  *                                          callback; prints "ok"
  *   uncallback ID                          remove that callback; prints "ok"
@@ -99,6 +119,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cli_program.h"
 #include "s7commplus/blob.h"
 #include "s7commplus/block.h"
 #include "s7commplus/client.h"
@@ -106,7 +127,8 @@
 
 static int usage(void) {
     fputs("usage: s7commplus-cli [--tls] [--auto-reconnect] [--ca FILE] [--cert FILE] [--key FILE] [--pin HEX] [--timeout MS]\n"
-          "                      [--tsap NAME] [--max-items N] [--max-bytes N] [--max-parallel N] [--user NAME] [--zlib-dicts DIR]\n"
+          "                      [--tsap NAME] [--max-items N] [--max-bytes N] [--max-parallel N] [--user NAME]\n"
+          "                      [--session-role N] [--zlib-dicts DIR]\n"
           "                      HOST PORT COMMAND [ARGS...]\n",
           stderr);
     return 2;
@@ -366,6 +388,10 @@ static int run(s7commplus_client *client, int argc, char **argv) {
     const char *command = argv[0];
     int ok = 1;
     s7commplus_status status = S7COMMPLUS_OK;
+    if (cli_program_check(argc, argv) == CLI_RUN) {
+        status = cli_program_run(client, argc, argv);
+        return status == S7COMMPLUS_OK ? 0 : failure(client, status);
+    }
     if (strcmp(command, "info") == 0 && argc == 1) {
         const char *key = s7commplus_client_session_key_fingerprint(client);
         printf("protocol V%d\nsession 0x%08x\ntls %s\ndevice %s\nprotection %ld\nsession-key %s\n",
@@ -429,9 +455,9 @@ static int run(s7commplus_client *client, int argc, char **argv) {
         return 0;
     }
     if (strcmp(command, "block-properties") == 0 && argc == 3) {
-        static const char *const TYPES[] = {"DB", "FB", "FC", "OB"};
+        static const char *const TYPES[] = {"DB", "FB", "FC", "OB", "SFB", "SFC"};
         int type = -1;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 6; i++) {
             if (strcmp(argv[1], TYPES[i]) == 0) type = i;
         }
         if (type < 0) return usage();
@@ -470,6 +496,7 @@ static int run(s7commplus_client *client, int argc, char **argv) {
         if (p.has_db_type_number) printf("db_type_number\t%lld\n", (long long)p.db_type_number);
         if (p.datablock_type != NULL) printf("datablock_type\t%s\n", p.datablock_type);
         if (p.has_type_info_rid) printf("type_info_rid\t0x%08x\n", (unsigned)p.type_info_rid);
+        printf("is_failsafe\t%s\n", p.is_failsafe ? "yes" : "no");
         s7commplus_block_properties_free(&p);
         return 0;
     }
@@ -1004,6 +1031,7 @@ int main(int argc, char **argv) {
         else if (strcmp(option, "--max-items") == 0) max_items = (size_t)number(value, &ok);
         else if (strcmp(option, "--max-bytes") == 0) max_bytes = (size_t)number(value, &ok);
         else if (strcmp(option, "--max-parallel") == 0) max_parallel = (size_t)number(value, &ok);
+        else if (strcmp(option, "--session-role") == 0) options.session_role = (uint32_t)number(value, &ok);
         else if (strcmp(option, "--user") == 0) options.username = value;
         else if (strcmp(option, "--session-key-fingerprint") == 0) options.session_key_fingerprint = value;
         else if (strcmp(option, "--zlib-dicts") == 0) {
@@ -1027,6 +1055,12 @@ int main(int argc, char **argv) {
     options.host = argv[index];
     options.port = (uint16_t)number(argv[index + 1], &ok);
     if (!ok) return usage();
+    cli_program_verdict verdict = cli_program_check(argc - index - 2, argv + index + 2);
+    if (verdict == CLI_USAGE) return usage();
+    if (verdict == CLI_NOT_ALLOWED) {
+        fprintf(stderr, "error: %s changes the PLC; add --allow-control to run it\n", argv[index + 2]);
+        return 2;
+    }
     options.password = getenv("S7COMMPLUS_PASSWORD");
     s7commplus_client *client = s7commplus_client_new();
     if (client == NULL) return 1;

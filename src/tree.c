@@ -40,7 +40,7 @@ s7commplus_status s7cp_decode_value(s7cp_reader *reader, int lenient, s7cp_value
     S7CP_TRY(s7cp_read_u8(&probe, &datatype));
     value->flags = flags;
     value->datatype = datatype;
-    int array = flags == 0x10 || flags == 0x90 || (lenient && flags == 0x20);
+    int array = flags == 0x10 || flags == 0x90 || flags == 0x20;
     if (array) {
         uint32_t count;
         S7CP_TRY(s7cp_read_vlq_u32(&probe, &count));

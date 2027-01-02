@@ -43,7 +43,18 @@ const size_t s7commplus_block_property_attribute_count =
 static const struct {
     uint32_t class_id;
     const char *type;
-} BLOCK_CLASSES[] = {{2574u, "DB"}, {4600u, "DB"}, {2578u, "FB"}, {2579u, "FC"}, {2640u, "OB"}, {2647u, "OB"}};
+} BLOCK_CLASSES[] = {{2574u, "DB"}, {4600u, "DB"}, {2578u, "FB"}, {2579u, "FC"}, {2640u, "OB"}, {2647u, "OB"},
+                     {4637u, "OB"}, {4639u, "OB"}};
+
+const char *s7cp_block_type_name(uint32_t class_id, uint32_t relation_id) {
+    /* System blocks: 0x8A20 and 0x8A21 are the RID areas of SFBs and SFCs. */
+    if (class_id == 2578u && relation_id >> 16 == 0x8a20u) return "SFB";
+    if (class_id == 2579u && relation_id >> 16 == 0x8a21u) return "SFC";
+    for (size_t i = 0; i < sizeof BLOCK_CLASSES / sizeof BLOCK_CLASSES[0]; i++) {
+        if (BLOCK_CLASSES[i].class_id == class_id) return BLOCK_CLASSES[i].type;
+    }
+    return NULL;
+}
 
 /* Microsoft's [MS-LCID], the languages a TIA project is most likely to use. */
 static const struct {
@@ -147,7 +158,7 @@ static int decodable(uint8_t flags, uint8_t datatype) {
 /* block_properties._object_attributes: the ClassId and the attributes of the object,
  * skipping the objects it holds. */
 static s7commplus_status object_attributes(const uint8_t *data, size_t size, uint32_t relation_id, uint32_t *class_id,
-                                           found *attributes) {
+                                           uint32_t *class_flags, found *attributes) {
     s7cp_reader reader = s7cp_reader_make(data, size);
     uint64_t return_value;
     S7CP_TRY(s7cp_read_vlq_u64(&reader, &return_value) == S7COMMPLUS_OK ? S7COMMPLUS_OK : S7COMMPLUS_ERR_MALFORMED);
@@ -158,8 +169,8 @@ static s7commplus_status object_attributes(const uint8_t *data, size_t size, uin
     if (start + 5 > size) return S7COMMPLUS_ERR_MALFORMED; /* no such object */
     reader.offset = start + 5;
     uint32_t ignored;
-    if (s7cp_read_vlq_u32(&reader, class_id) != S7COMMPLUS_OK || s7cp_read_vlq_u32(&reader, &ignored) != S7COMMPLUS_OK ||
-        s7cp_read_vlq_u32(&reader, &ignored) != S7COMMPLUS_OK) {
+    if (s7cp_read_vlq_u32(&reader, class_id) != S7COMMPLUS_OK ||
+        s7cp_read_vlq_u32(&reader, class_flags) != S7COMMPLUS_OK || s7cp_read_vlq_u32(&reader, &ignored) != S7COMMPLUS_OK) {
         return S7COMMPLUS_ERR_MALFORMED;
     }
     s7commplus_status status = S7COMMPLUS_OK;
@@ -465,8 +476,8 @@ s7commplus_status s7commplus_parse_block_properties(const uint8_t *reply, size_t
     memset(p, 0, sizeof *p);
     found attributes[ATTRIBUTE_SLOTS];
     memset(attributes, 0, sizeof attributes);
-    uint32_t class_id = 0;
-    S7CP_TRY(object_attributes(reply, size, relation_id, &class_id, attributes));
+    uint32_t class_id = 0, class_flags = 0;
+    S7CP_TRY(object_attributes(reply, size, relation_id, &class_id, &class_flags, attributes));
 #define FOUND(id) (&attributes[slot_of(id)])
     s7cp_buf scratch;
     s7cp_buf_init(&scratch);
@@ -499,9 +510,8 @@ s7commplus_status s7commplus_parse_block_properties(const uint8_t *reply, size_t
     if (status == S7COMMPLUS_OK) {
         status = texts(reply, size, FOUND(ID_AS_OBJECT_ES_COMMENT), &p->comments, &p->comment_count);
     }
-    for (size_t i = 0; i < sizeof BLOCK_CLASSES / sizeof BLOCK_CLASSES[0]; i++) {
-        if (BLOCK_CLASSES[i].class_id == class_id) p->block_type = BLOCK_CLASSES[i].type;
-    }
+    p->block_type = s7cp_block_type_name(class_id, relation_id);
+    p->is_failsafe = (class_flags & S7CP_CLASS_FLAG_FAILSAFE) != 0;
     s7cp_xml_node *document = NULL;
     if (status == S7COMMPLUS_OK) status = ident_es(reply, size, FOUND(ID_BLOCK_IDENT_ES), &document);
     if (status == S7COMMPLUS_OK) status = ident_details(document, p);

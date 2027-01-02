@@ -20,6 +20,7 @@
 #include "s7commplus/client.h"
 #include "s7commplus/comments.hpp"
 #include "s7commplus/notification.hpp"
+#include "s7commplus/program.hpp"
 #include "s7commplus/pvalue.hpp"
 #include "s7commplus/values.hpp"
 
@@ -122,6 +123,9 @@ struct ProgramObject {
     std::optional<std::uint32_t> language;  ///< Block.BlockLanguage, when the reply carried it
     bool knowhow_protected = false;
     bool unlinked = false;
+    std::uint32_t class_flags = 0;
+    bool is_failsafe = false;  ///< a block of the safety program of a failsafe CPU
+    std::string block_type;    ///< "DB", "FB", "FC", "OB", "SFB" or "SFC"; empty for an object that is no block
 };
 
 /// A readable tag, as browse() lists it.
@@ -136,6 +140,18 @@ struct Variable {
     std::uint32_t symbol_crc = 0;
     std::uint32_t string_length = 0;
     std::vector<s7commplus_dimension> dimensions;
+    bool retain = false;     ///< keeps its value when the CPU restarts
+    bool accessible = true;  ///< HMIs and other clients may read it
+    bool writable = true;    ///< HMIs and other clients may write it
+    bool visible = true;     ///< shown in lists of an HMI
+
+    static Variable from(const s7commplus_variable& v) {
+        return {v.name, v.access_sequence, v.softdatatype, v.opt_address, v.opt_bitoffset, v.nonopt_address,
+                v.nonopt_bitoffset, v.symbol_crc, v.string_length,
+                std::vector<s7commplus_dimension>(v.dimensions, v.dimensions + v.dimension_count),
+                s7commplus_variable_retain(&v) != 0, s7commplus_variable_accessible(&v) != 0,
+                s7commplus_variable_writable(&v) != 0, s7commplus_variable_visible(&v) != 0};
+    }
 };
 
 struct SymbolAddress {
@@ -356,12 +372,7 @@ public:
         check(s7commplus_browse(get(), &variables, &count));
         std::vector<Variable> out;
         out.reserve(count);
-        for (std::size_t i = 0; i < count; i++) {
-            const s7commplus_variable& v = variables[i];
-            out.push_back({v.name, v.access_sequence, v.softdatatype, v.opt_address, v.opt_bitoffset, v.nonopt_address,
-                           v.nonopt_bitoffset, v.symbol_crc, v.string_length,
-                           std::vector<s7commplus_dimension>(v.dimensions, v.dimensions + v.dimension_count)});
-        }
+        for (std::size_t i = 0; i < count; i++) out.push_back(Variable::from(variables[i]));
         s7commplus_variables_free(variables, count);
         return out;
     }
@@ -380,9 +391,7 @@ public:
     Variable resolve_tag(const std::string& name) {
         const s7commplus_variable* v = nullptr;
         check(s7commplus_resolve_tag(get(), name.c_str(), &v));
-        return {v->name, v->access_sequence, v->softdatatype, v->opt_address, v->opt_bitoffset, v->nonopt_address,
-                v->nonopt_bitoffset, v->symbol_crc, v->string_length,
-                std::vector<s7commplus_dimension>(v->dimensions, v->dimensions + v->dimension_count)};
+        return Variable::from(*v);
     }
     /// The names of the leaves of a struct or array, in catalog order.
     std::vector<std::string> tag_members(const std::string& name) {
@@ -522,23 +531,181 @@ public:
     void delete_alarm_subscription(std::uint32_t subscription_id) {
         check(s7commplus_client_delete_alarm_subscription(get(), subscription_id));
     }
-    AlarmNotification receive_alarm_notification(const std::vector<std::uint32_t>& language_ids = {}, int timeout_ms = -1) {
+    /// With `lists` (from read_text_lists()) the texts of text lists are filled in too.
+    AlarmNotification receive_alarm_notification(const std::vector<std::uint32_t>& language_ids = {}, int timeout_ms = -1,
+                                                 const TextLists* lists = nullptr) {
         s7commplus_alarm_notification* n = nullptr;
-        check(s7commplus_client_receive_alarm_notification(get(), language_ids.empty() ? nullptr : language_ids.data(),
-                                                           language_ids.size(), timeout_ms, &n));
+        check(s7commplus_client_receive_alarm_notification_with(
+            get(), language_ids.empty() ? nullptr : language_ids.data(), language_ids.size(),
+            lists != nullptr ? &lists->c() : nullptr, timeout_ms, &n));
         AlarmNotification out = AlarmNotification::from(*n);
         s7commplus_alarm_notification_free(n);
         return out;
     }
-    std::vector<Alarm> read_alarms(const std::vector<std::uint32_t>& language_ids = {}) {
+    /// With `lists` (from read_text_lists()) the texts of text lists are filled in too.
+    std::vector<Alarm> read_alarms(const std::vector<std::uint32_t>& language_ids = {}, const TextLists* lists = nullptr) {
         s7commplus_alarms* alarms = nullptr;
-        check(s7commplus_client_read_alarms(get(), language_ids.empty() ? nullptr : language_ids.data(),
-                                            language_ids.size(), &alarms));
+        check(s7commplus_client_read_alarms_with(get(), language_ids.empty() ? nullptr : language_ids.data(),
+                                                 language_ids.size(), lists != nullptr ? &lists->c() : nullptr, &alarms));
         std::vector<Alarm> out;
         for (std::size_t i = 0; i < alarms->count; i++) out.push_back(Alarm::from(alarms->alarms[i]));
         s7commplus_alarms_free(alarms);
         return out;
     }
+
+    /// What the PLC holds about its program and its own use (experimental, as in the
+    /// reference); see s7commplus/program.h for each.
+
+    /// The Windows LCIDs of the project languages.
+    std::vector<std::uint32_t> read_languages() {
+        std::uint32_t* languages = nullptr;
+        std::size_t count = 0;
+        check(s7commplus_read_languages(get(), &languages, &count));
+        std::vector<std::uint32_t> out;
+        for (std::size_t i = 0; i < count; i++) out.push_back(languages[i]);
+        s7commplus_free(languages);
+        return out;
+    }
+    /// The text lists in the given languages (empty: every project language).
+    TextLists read_text_lists(const std::vector<std::uint32_t>& language_ids = {}) {
+        s7commplus_text_lists lists;
+        check(s7commplus_read_text_lists(get(), language_ids.empty() ? nullptr : language_ids.data(), language_ids.size(),
+                                         &lists));
+        return TextLists(lists);
+    }
+    /// The texts of every alarm the PLC can raise (empty: in every project language).
+    std::vector<ConfiguredAlarm> read_alarm_texts(const std::vector<std::uint32_t>& language_ids = {}) {
+        s7commplus_configured_alarm* alarms = nullptr;
+        std::size_t count = 0;
+        check(s7commplus_read_alarm_texts(get(), language_ids.empty() ? nullptr : language_ids.data(), language_ids.size(),
+                                          &alarms, &count));
+        std::vector<ConfiguredAlarm> out;
+        for (std::size_t i = 0; i < count; i++) out.push_back({alarms[i].cpu_alarm_id, AlarmText::from(alarms[i].texts)});
+        s7commplus_configured_alarms_free(alarms, count);
+        return out;
+    }
+    std::vector<AlarmClass> read_alarm_classes() {
+        s7commplus_alarm_class* classes = nullptr;
+        std::size_t count = 0;
+        check(s7commplus_read_alarm_classes(get(), &classes, &count));
+        std::vector<AlarmClass> out;
+        for (std::size_t i = 0; i < count; i++) out.push_back(AlarmClass::from(classes[i]));
+        s7commplus_alarm_classes_free(classes, count);
+        return out;
+    }
+    /// The blocks, data types and tag tables with their TIA Portal folders.
+    ProgramStructure read_program_structure() {
+        s7commplus_program_structure c;
+        check(s7commplus_read_program_structure(get(), &c));
+        ProgramStructure out = ProgramStructure::from(c);
+        s7commplus_program_structure_clear(&c);
+        return out;
+    }
+    CycleTime read_cycle_time() {
+        s7commplus_cycle_time c;
+        check(s7commplus_read_cycle_time(get(), &c));
+        return {detail::number(c.current_ns), detail::number(c.shortest_ns), detail::number(c.longest_ns),
+                detail::number(c.minimum_ns), detail::number(c.monitoring_ns)};
+    }
+    MemoryUsage read_memory_usage() {
+        s7commplus_memory_usage c;
+        check(s7commplus_read_memory_usage(get(), &c));
+        auto area = [](const s7commplus_memory_area& a) {
+            return a.known ? std::optional<MemoryArea>({a.total, a.used}) : std::nullopt;
+        };
+        return {area(c.load), area(c.work), area(c.code), area(c.data), area(c.retain)};
+    }
+    CommunicationLimits read_communication_limits() {
+        s7commplus_communication_limits c;
+        check(s7commplus_read_communication_limits(get(), &c));
+        return {detail::number(c.tags_per_read),       detail::number(c.tags_per_write),
+                detail::number(c.subscriptions),       detail::number(c.subscriptions_free),
+                detail::number(c.subscribed_tags),     detail::number(c.subscribed_tags_free),
+                detail::number(c.subscription_memory), detail::number(c.subscription_memory_free)};
+    }
+
+    /// Read every value of a data block at once.
+    Snapshot take_snapshot(std::uint16_t db) {
+        s7commplus_snapshot c;
+        check(s7commplus_take_snapshot(get(), db, &c));
+        Snapshot out{c.number, c.type_info_rid, c.layout_stamp, detail::bytes(c.classic), detail::bytes(c.retain),
+                     detail::bytes(c.volatile_)};
+        s7commplus_snapshot_clear(&c);
+        return out;
+    }
+    /// Write a snapshot back over every value of its data block (needs session_role 1).
+    void load_snapshot(const Snapshot& snapshot) {
+        s7commplus_snapshot c;
+        c.number = snapshot.number;
+        c.type_info_rid = snapshot.type_info_rid;
+        c.layout_stamp = snapshot.layout_stamp;
+        c.classic = detail::view(snapshot.classic);
+        c.retain = detail::view(snapshot.retain);
+        c.volatile_ = detail::view(snapshot.volatile_values);
+        check(s7commplus_load_snapshot(get(), &c));
+    }
+    /// Write the start values over every value of a data block (needs session_role 1).
+    void reset_to_start_values(std::uint16_t db) { check(s7commplus_reset_to_start_values(get(), db)); }
+
+    /// The trace jobs in the PLC, with their recordings when asked for.
+    std::vector<Trace> read_traces(bool with_results = false) {
+        s7commplus_trace* traces = nullptr;
+        std::size_t count = 0;
+        check(s7commplus_read_traces(get(), with_results ? 1 : 0, &traces, &count));
+        std::vector<Trace> out;
+        for (std::size_t i = 0; i < count; i++) out.push_back(Trace::from(traces[i]));
+        s7commplus_traces_free(traces, count);
+        return out;
+    }
+    /// The trace measurements on the PLC's memory card.
+    std::vector<StoredTrace> read_stored_traces(bool with_results = false) {
+        s7commplus_stored_trace* traces = nullptr;
+        std::size_t count = 0;
+        check(s7commplus_read_stored_traces(get(), with_results ? 1 : 0, &traces, &count));
+        std::vector<StoredTrace> out;
+        for (std::size_t i = 0; i < count; i++) out.push_back(StoredTrace::from(traces[i]));
+        s7commplus_stored_traces_free(traces, count);
+        return out;
+    }
+    /// Install a trace job in the PLC and return its id. It changes the PLC, and was never run on one.
+    std::uint32_t create_trace(const TraceJob& job) {
+        s7commplus_trace_job c{};
+        c.name = job.name.c_str();
+        c.request = detail::view(job.request);
+        c.trigger = detail::view(job.trigger);
+        c.interpretation = detail::view(job.interpretation);
+        c.buffer_size = job.buffer_size;
+        c.has_client_data = job.client_data.has_value() ? 1 : 0;
+        if (job.client_data) c.client_data = detail::view(*job.client_data);
+        c.temporary = job.permanent ? 0 : 1;
+        c.disabled = job.enabled ? 0 : 1;
+        std::uint32_t id = 0;
+        check(s7commplus_create_trace(get(), &c, &id));
+        return id;
+    }
+    void set_trace_enabled(std::uint32_t object_id, bool enabled) {
+        check(s7commplus_set_trace_enabled(get(), object_id, enabled ? 1 : 0));
+    }
+    void delete_trace(std::uint32_t object_id) { check(s7commplus_delete_trace(get(), object_id)); }
+    void delete_stored_trace(std::uint32_t object_id) { check(s7commplus_delete_stored_trace(get(), object_id)); }
+
+    /// Have the PLC report the values inside a running block. It changes the PLC, and was never run on one.
+    std::uint32_t create_block_watch(const std::string& name, const std::vector<std::uint8_t>& request,
+                                     const std::vector<std::uint8_t>& trigger) {
+        s7commplus_bytes request_view = detail::view(request), trigger_view = detail::view(trigger);
+        std::uint32_t id = 0;
+        check(s7commplus_create_block_watch(get(), name.c_str(), &request_view, &trigger_view, &id));
+        return id;
+    }
+    /// The next report of a block watch (timeout_ms < 0: the connect timeout).
+    BlockWatchResult receive_block_watch_result(std::uint32_t watch_id, int timeout_ms = -1) {
+        s7commplus_block_watch_result c;
+        check(s7commplus_receive_block_watch_result(get(), watch_id, timeout_ms, &c));
+        BlockWatchResult out{c.watch_id, c.sequence_number, detail::flag(c.enabled), detail::bytes(c.data)};
+        s7commplus_block_watch_result_clear(&c);
+        return out;
+    }
+    void delete_block_watch(std::uint32_t watch_id) { check(s7commplus_delete_block_watch(get(), watch_id)); }
 
     /// The CPU's operating state (experimental, as in the reference).
     s7commplus_cpu_state cpu_state() {
@@ -631,6 +798,9 @@ private:
             if (o.has_language) object.language = o.language;
             object.knowhow_protected = o.knowhow_protected != 0;
             object.unlinked = o.unlinked != 0;
+            object.class_flags = o.class_flags;
+            object.is_failsafe = s7commplus_program_object_is_failsafe(&o) != 0;
+            if (const char* type = s7commplus_program_object_block_type(&o)) object.block_type = type;
             out.push_back(std::move(object));
         }
         s7commplus_program_objects_free(objects, count);

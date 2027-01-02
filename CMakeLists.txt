@@ -36,6 +36,8 @@ add_library(s7commplus
   src/pyobject.c
   src/session_key.c
   src/plcsim.c
+  src/client_program.c
+  src/program.c
   src/status.c
   src/text.c
   src/tls_openssl.c
@@ -72,11 +74,11 @@ if(NOT S7COMMPLUS_TLS STREQUAL "OFF")
   endif()
 endif()
 
-add_executable(s7commplus-cli tools/cli.c)
+add_executable(s7commplus-cli tools/cli.c tools/cli_program.c)
 target_link_libraries(s7commplus-cli PRIVATE s7commplus)
 target_compile_options(s7commplus-cli PRIVATE ${S7COMMPLUS_C_WARNINGS})
 
-add_executable(s7commplus-decode-oracle tools/decode_oracle.c tools/oracle_kinds.c)
+add_executable(s7commplus-decode-oracle tools/decode_oracle.c tools/oracle_kinds.c tools/oracle_program.c)
 target_link_libraries(s7commplus-decode-oracle PRIVATE s7commplus)
 target_compile_options(s7commplus-decode-oracle PRIVATE ${S7COMMPLUS_C_WARNINGS})
 
@@ -97,7 +99,7 @@ if(S7COMMPLUS_CXX)
   add_library(s7commplus::cpp ALIAS s7commplus_cpp)
   target_link_libraries(s7commplus_cpp INTERFACE s7commplus)
   target_compile_features(s7commplus_cpp INTERFACE cxx_std_17)
-  add_executable(s7commplus-decode-oracle-cpp tools/decode_oracle_cpp.cpp tools/oracle_kinds.c)
+  add_executable(s7commplus-decode-oracle-cpp tools/decode_oracle_cpp.cpp tools/oracle_kinds.c tools/oracle_program.c)
   target_link_libraries(s7commplus-decode-oracle-cpp PRIVATE s7commplus_cpp)
   target_compile_options(s7commplus-decode-oracle-cpp PRIVATE ${S7COMMPLUS_CXX_WARNINGS})
   add_executable(s7commplus-example-cpp examples/read_write.cpp)
@@ -194,6 +196,11 @@ if(PROJECT_IS_TOP_LEVEL)
   target_link_libraries(test_notification PRIVATE s7commplus)
   target_include_directories(test_notification PRIVATE src)
   add_test(NAME notification COMMAND test_notification)
+  add_executable(test_program tests/test_program.c)
+  target_link_libraries(test_program PRIVATE s7commplus)
+  target_include_directories(test_program PRIVATE src)
+  target_compile_options(test_program PRIVATE ${S7COMMPLUS_C_WARNINGS})
+  add_test(NAME program COMMAND test_program ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/lab_program.txt)
   add_executable(test_session_key tests/test_session_key.c)
   target_link_libraries(test_session_key PRIVATE s7commplus)
   target_include_directories(test_session_key PRIVATE src)
