@@ -199,8 +199,14 @@ def case_v1() -> None:
         server.stop()
 
 
-def case_parallel_reads() -> None:
-    """Several requests of one read are on their way at once, against a server that plays back replies."""
+def refusal(sequence: int) -> bytes:
+    """A read that the PLC refused as a whole."""
+    return bytes.fromhex(f"0300001d02f0807201000e320000054c0000{sequence:04x}001100000072010000")
+
+
+def play_back(steps: list[tuple[int, bytes]], *command: str, flags: list[str] | None = None) -> list[str]:
+    """The CLI's output against a server that plays back replies: each step is how many requests must have come, and what
+    is answered then."""
     setup = [
         "0300000e09d00001000100c0010a",
         "0300004002f0807201003132000004ca00000000000002018780808001a100000001000000a38231000401a38232000201"
@@ -208,14 +214,9 @@ def case_parallel_reads() -> None:
         "0300001c02f0807201000d3200000542000000010000000072010000",
         "0300001f02f080720100103200000586000000020000001002000072010000",
     ]
+    errors: list[str] = []
 
-    def value(sequence: int, data: str) -> bytes:
-        return bytes.fromhex(f"0300002602f08072010017320000054c0000{sequence:04x}00000100140004{data}00000072010000")
-
-    def refusal(sequence: int) -> bytes:
-        return bytes.fromhex(f"0300001d02f0807201000e320000054c0000{sequence:04x}001100000072010000")
-
-    def play(steps: list[tuple[int, bytes]], errors: list[str]) -> None:
+    def play() -> None:
         connection, _ = listener.accept()
         with connection, connection.makefile("rb") as stream:
 
@@ -234,21 +235,57 @@ def case_parallel_reads() -> None:
                 connection.sendall(replies)
             stream.read()  # until the client leaves
 
-    # (what must have come, what is answered then)
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        server = threading.Thread(target=play, daemon=True)
+        server.start()
+        out = run(listener.getsockname()[1], *command, tls=flags)
+        server.join(10)
+    assert not errors, (errors, out)
+    return out
+
+
+def case_parallel_reads() -> None:
+    """Several requests of one read are on their way at once."""
+
+    def value(sequence: int, data: str) -> bytes:
+        return bytes.fromhex(f"0300002602f08072010017320000054c0000{sequence:04x}00000100140004{data}00000072010000")
+
     in_order = [(2, value(3, "0a000000")), (1, value(4, "0b000000") + value(5, "0c000000"))]
     refused = [(2, refusal(3)), (1, value(4, "0b000000") + value(5, "0c000000"))]
+    limits = ["--max-items", "1", "--max-parallel", "2"]
     for steps, expected in (
         (in_order, ["0a000000", "0b000000", "0c000000"]),
         (refused, ["error", "0b000000", "0c000000"]),
     ):
-        errors: list[str] = []
-        with socket.create_server(("127.0.0.1", 0)) as listener:
-            server = threading.Thread(target=play, args=(steps, errors), daemon=True)
-            server.start()
-            limits = ["--max-items", "1", "--max-parallel", "2"]
-            out = run(listener.getsockname()[1], "read-multi", "1:0:4", "1:4:4", "1:8:4", tls=limits)
-            server.join(10)
-        assert not errors and [line for line in out if not line.startswith("0x")] == expected, (errors, out)
+        out = play_back(steps, "read-multi", "1:0:4", "1:4:4", "1:8:4", flags=limits)
+        assert [line for line in out if not line.startswith("0x")] == expected, out
+
+
+def case_browse_requests() -> None:
+    """A browse asks for the type info of all data blocks at once, and for each alone when the PLC refuses that."""
+    blocks = bytes.fromhex(
+        "0300008602f0807201007732000004bb000000030000a10000000393580000a381690015140050004c004300500072006f006700720061"
+        "006da18a0e0001940e0000a38169001506004400420031a39359000401a30200048800a2a18a0e0002940e0000a3816900150600440042"
+        "0032a39359000402a30200048800a2a20000000072010000"
+    )
+    # DB2 is refused, as a data block in load memory only is
+    both = bytes.fromhex("0300002602f08072010017320000054c00000004000001001292000001000211000072010000")
+    only_db1 = bytes.fromhex("0300002402f08072010015320000054c0000000500000100129200000100000072010000")
+
+    def types(sequence: int) -> bytes:
+        return bytes.fromhex(
+            f"030000c002f080720100b132000004bb0000{sequence:04x}"
+            "0000a10000021984163000a38169001500a192000001837f2000a38169001500a38308000c80000003a38314000400a3841100058c"
+            "a1cea58fb7f48000a38b5e000404a38b5f000801a384630017000006068c070004048c080004008c0900040400a3831a00058ca1ce"
+            "a58fb7f48000a3831c000b0001a3831d000400ab0014020000800900000000000000078ac008000000000000ac00070576616c7565"
+            "000000a2a20000000072010000"
+        )
+
+    at_once = [(1, blocks), (1, both), (1, types(5))]
+    one_by_one = [(1, blocks), (1, refusal(4)), (1, only_db1), (1, refusal(6)), (1, types(7))]
+    for steps in (at_once, one_by_one):
+        out = play_back(steps, "browse")
+        assert [field for field in out if field.startswith("DB")] == ["DB1.value"], out
 
 
 def check_session_info(port: int, device: str, oms: str, tls: list[str] | None = None) -> None:
@@ -1354,6 +1391,7 @@ def main() -> int:
     cases: list[tuple[str, Callable[[], None]]] = [
         ("V1", case_v1),
         ("parallel reads", case_parallel_reads),
+        ("browse requests", case_browse_requests),
         ("browse", case_browse),
         ("tags", case_tags),
         ("subscriptions", case_subscriptions),
