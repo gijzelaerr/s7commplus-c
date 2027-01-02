@@ -1246,6 +1246,45 @@ class BlobKeyServer(UnnamedKeyServer):
         return request_data.endswith(v2_qualifier) and super()._is_valid_session_key_setup(request_data)
 
 
+class HighOmsServer(SessionKeyServer):
+    """An S7-1200 that reports SystemOMS 897 (CPU 1214C 6ES7 214-1AG40-0XB0, FW V4.7): it refuses a
+    password unless the session setup echoed the legacy SystemOMS 704 (gijzelaerr/s7commplus-python#353).
+    To show that a client without a password echoes the PLC's own value, this emulator refuses
+    the reads of a session that echoed 704 and gave no password."""
+
+    _echoed_legacy = False
+    _legitimated = False
+
+    @staticmethod
+    def _build_server_session_version_struct() -> bytes:
+        element = encode_uint32_vlq(315) + bytes([0x00, DataType.UDINT])
+        struct_value = SessionKeyServer._build_server_session_version_struct().replace(
+            b"1;6ES7 215-1AG40-0XB0 ;V4.2", b"1;6ES7 214-1AG40-0XB0 ;V4.7"
+        )
+        reported = element + encode_uint32_vlq(ProtocolVersion.V1)
+        assert struct_value.count(reported) == 1
+        return struct_value.replace(reported, element + encode_uint32_vlq(897))
+
+    def _is_valid_session_key_setup(self, request_data: bytes) -> bool:
+        element = encode_uint32_vlq(315) + bytes([0x00, DataType.UDINT])
+        self._echoed_legacy = element + encode_uint32_vlq(704) in request_data
+        self._legitimated = False
+        return (self._echoed_legacy or element + encode_uint32_vlq(897) in request_data) and (
+            super()._is_valid_session_key_setup(request_data)
+        )
+
+    def _handle_set_var_substreamed(self, seq_num: int, session_id: int, request_data: bytes) -> bytes:
+        if not self._echoed_legacy:
+            return self._build_error_response(seq_num, session_id, FunctionCode.SET_VAR_SUBSTREAMED)
+        self._legitimated = True
+        return super()._handle_set_var_substreamed(seq_num, session_id, request_data)
+
+    def _handle_get_multi_variables(self, seq_num: int, session_id: int, request_data: bytes) -> bytes:
+        if self._echoed_legacy and not self._legitimated:
+            return self._build_error_response(seq_num, session_id, FunctionCode.GET_MULTI_VARIABLES)
+        return super()._handle_get_multi_variables(seq_num, session_id, request_data)
+
+
 def session_key_server(fingerprint: str, family_only: bool = False, **options: object) -> Server:
     server_class = FamilyOnlyServer if family_only else SessionKeyServer
     server = server_class(
@@ -1363,6 +1402,17 @@ def case_session_key() -> None:
         assert info[-2:] == ["session-key", "01:BD426B091F08731A"], info
         run(server.port, "write", "2", "0", "0a0b", tls=KEY2_FLAGS)
         assert run(server.port, "read", "2", "0", "2", tls=KEY2_FLAGS) == ["0a0b"]
+    finally:
+        server.stop()
+
+    # An S7-1200 that reports SystemOMS 897: it takes a password only after a setup that echoed 704, and a
+    # client without a password echoes 897.
+    server = HighOmsServer(public_key_fingerprint="01:BD426B091F08731A", session_challenge=CHALLENGE, session_key=SESSION_KEY)
+    server.register_raw_db(2, bytearray([1, 2, 3, 4]))
+    server.start(host="127.0.0.1", port=0)
+    try:
+        assert run(server.port, "read", "2", "0", "4", tls=KEY2_FLAGS, password="secret") == ["01020304"]
+        assert run(server.port, "read", "2", "0", "4", tls=KEY2_FLAGS) == ["01020304"]
     finally:
         server.stop()
 

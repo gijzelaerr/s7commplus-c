@@ -324,7 +324,8 @@ report what the session negotiated.
 CPU and waits until it reports STOP. It stops or starts the PLC program: use it only where
 that is safe.
 
-`s7commplus/program.h` also has the CPU's cycle times (`s7commplus_read_cycle_time()`), memory usage
+`s7commplus/program.h` also has the CPU's name (`s7commplus_read_station_name()`), the settings of its
+PROFINET interface (`s7commplus_read_network_parameters()`), its cycle times (`s7commplus_read_cycle_time()`), memory usage
 (`s7commplus_read_memory_usage()`) and communication limits (`s7commplus_read_communication_limits()`),
 and the blocks in their TIA Portal folders (`s7commplus_read_program_structure()`).
 

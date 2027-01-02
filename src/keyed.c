@@ -103,38 +103,75 @@ static const struct {
     {318, 4, {0x84, 0x81, 0x82, 0x40}},
 };
 
+/* One element of a struct value: its key, its datatype and where its value starts and ends. */
+typedef struct {
+    uint32_t key;
+    uint8_t datatype;
+    size_t value_start, end;
+} struct_element;
+
+/* Read the element at *at and move past it. 0 at the terminator, at an element whose length
+ * cannot be told and at damage (s7commplus iter_struct_elements). */
+static int next_struct_element(const uint8_t *raw, size_t size, size_t *at, struct_element *element) {
+    uint32_t value;
+    size_t consumed;
+    if (raw == NULL || size < 2 || raw[1] != S7COMMPLUS_DT_STRUCT || *at >= size) return 0;
+    if (s7commplus_vlq_decode_u32(raw + *at, size - *at, &element->key, &consumed) != S7COMMPLUS_OK) return 0;
+    size_t flags_at = *at + consumed;
+    if (element->key == 0 || flags_at + 2 > size || raw[flags_at] & 0x10) return 0;
+    element->datatype = raw[flags_at + 1];
+    element->value_start = flags_at + 2;
+    if (s7commplus_vlq_decode_u32(raw + element->value_start, size - element->value_start, &value, &consumed) !=
+        S7COMMPLUS_OK) {
+        return 0;
+    }
+    element->end = element->value_start + consumed;
+    if (element->datatype == S7COMMPLUS_DT_WSTRING || element->datatype == S7COMMPLUS_DT_BLOB ||
+        element->datatype == S7COMMPLUS_DT_S7STRING) {
+        if (value > size - element->end) return 0;
+        element->end += value;
+    } else if (element->datatype != S7COMMPLUS_DT_UDINT) {
+        return 0;
+    }
+    *at = element->end;
+    return 1;
+}
+
+#define STRUCT_ELEMENTS 6 /* after the flags, the datatype and the 4-byte struct id */
+
 void s7cp_append_plcsim_session_version(s7cp_buf *out, const uint8_t *raw, size_t size) {
-    size_t copied = 0;
-    if (raw != NULL && size >= 2 && raw[1] == S7COMMPLUS_DT_STRUCT) {
-        size_t at = 6; /* flags, datatype and the 4-byte struct id */
-        while (at < size) {
-            uint32_t key, value;
-            size_t consumed;
-            if (s7commplus_vlq_decode_u32(raw + at, size - at, &key, &consumed) != S7COMMPLUS_OK) break;
-            at += consumed;
-            if (key == 0 || at + 2 > size) break;
-            uint8_t flags = raw[at], datatype = raw[at + 1];
-            if (flags & 0x10) break;
-            size_t value_start = at + 2;
-            if (s7commplus_vlq_decode_u32(raw + value_start, size - value_start, &value, &consumed) != S7COMMPLUS_OK) {
-                break;
-            }
-            size_t end = value_start + consumed;
-            if (datatype == S7COMMPLUS_DT_WSTRING || datatype == S7COMMPLUS_DT_BLOB ||
-                datatype == S7COMMPLUS_DT_S7STRING) {
-                if (value > size - end) break;
-                end += value;
-            } else if (datatype != S7COMMPLUS_DT_UDINT) {
-                break;
-            }
-            for (size_t r = 0; r < sizeof PLCSIM_REWRITES / sizeof PLCSIM_REWRITES[0]; r++) {
-                if (PLCSIM_REWRITES[r].key != key) continue;
-                s7cp_buf_append(out, raw + copied, value_start - copied);
-                s7cp_buf_append(out, PLCSIM_REWRITES[r].value, PLCSIM_REWRITES[r].size);
-                copied = end;
-            }
-            at = end;
+    size_t copied = 0, at = STRUCT_ELEMENTS;
+    struct_element element;
+    while (next_struct_element(raw, size, &at, &element)) {
+        for (size_t r = 0; r < sizeof PLCSIM_REWRITES / sizeof PLCSIM_REWRITES[0]; r++) {
+            if (PLCSIM_REWRITES[r].key != element.key) continue;
+            s7cp_buf_append(out, raw + copied, element.value_start - copied);
+            s7cp_buf_append(out, PLCSIM_REWRITES[r].value, PLCSIM_REWRITES[r].size);
+            copied = element.end;
         }
+    }
+    s7cp_buf_append(out, raw + copied, size - copied);
+}
+
+/* The SystemOMS an older engineering tool echoes (s7commplus LEGACY_SYSTEM_OMS). */
+#define LEGACY_SYSTEM_OMS 704u
+
+void s7cp_append_legacy_oms_session_version(s7cp_buf *out, const uint8_t *raw, size_t size) {
+    size_t copied = 0, at = STRUCT_ELEMENTS;
+    struct_element element;
+    while (next_struct_element(raw, size, &at, &element)) {
+        uint32_t value;
+        size_t consumed;
+        if (element.key != 315) continue;
+        if (element.datatype == S7COMMPLUS_DT_UDINT &&
+            s7commplus_vlq_decode_u32(raw + element.value_start, size - element.value_start, &value, &consumed) ==
+                S7COMMPLUS_OK &&
+            value > LEGACY_SYSTEM_OMS) {
+            s7cp_buf_append(out, raw, element.value_start);
+            s7cp_buf_vlq_u32(out, LEGACY_SYSTEM_OMS);
+            copied = element.end;
+        }
+        break;
     }
     s7cp_buf_append(out, raw + copied, size - copied);
 }

@@ -74,6 +74,7 @@ so it stays out of the process list.
 | `alarm-messages` | the active alarms with class, producer and priority, and their texts with the text lists filled in |
 | `program-structure` | the blocks and tag tables with their TIA Portal folders |
 | `tag-details` | per tag: name, retain, accessible, writable, visible |
+| `station-name`, `network-parameters` | the CPU's name, and the address, mask, router and device name of its interface X1 |
 | `cycle-time`, `memory-usage`, `limits` | the CPU's cycle times (ns), memories (total and used bytes) and communication limits |
 | `snapshot DB` | every value of a data block, read at once |
 | `traces`, `stored-traces` | the trace jobs, or the measurements saved on the memory card |

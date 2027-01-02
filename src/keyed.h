@@ -26,6 +26,13 @@ void s7cp_encode_security_key(s7cp_buf *out, int family, const uint8_t *public_k
  * Only whole elements found by walking the struct are rewritten; the bytes from the first
  * element the walk cannot size are copied as they are. */
 void s7cp_append_plcsim_session_version(s7cp_buf *out, const uint8_t *raw, size_t size);
+
+/* Append the ServerSessionVersion a SessionKey session with a password echoes: a SystemOMS
+ * (element 315) above 704 lowered to it, every other byte kept (s7commplus
+ * _downgrade_system_oms_in_session_version). A CPU 1214C on FW V4.7 reports 897 and refuses
+ * the password of a session that echoes it (gijzelaerr/s7commplus-python#353, seen on that
+ * CPU only). */
+void s7cp_append_legacy_oms_session_version(s7cp_buf *out, const uint8_t *raw, size_t size);
 /* The session setup payload that writes the SecurityKey (1830) and echoes the
  * ServerSessionVersion (306). `v2_qualifier` ends it with the V2 ObjectQualifier, as TIA
  * Portal does for a CPU 1215C on FW V4.0. */

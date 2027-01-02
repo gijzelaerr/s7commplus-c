@@ -77,6 +77,31 @@ static s7commplus_status read_number(s7cp_reader *reader, uint8_t datatype, uint
     return S7COMMPLUS_OK;
 }
 
+/* What a type-safe BLOB with flags 0 holds instead of a length and bytes: members, each a key
+ * and a plain BLOB, up to the key 0. `value` gets them as sent, without that key. Attribute
+ * 7921 of the CPU object of a CPU 1211C FW V4.7, a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP
+ * F-1 PN FW V4.1.6 is such a BLOB. */
+static s7commplus_status read_blob_members(s7cp_reader *reader, s7commplus_pvalue *value) {
+    size_t start = reader->offset;
+    for (;;) {
+        size_t end = reader->offset;
+        uint32_t key, root, length;
+        uint16_t header;
+        const uint8_t *bytes;
+        S7CP_TRY(s7cp_read_vlq_u32(reader, &key));
+        if (key == 0) {
+            value->data = reader->data + start;
+            value->size = end - start;
+            return S7COMMPLUS_OK;
+        }
+        S7CP_TRY(s7cp_read_u16(reader, &header));
+        S7CP_TRY(s7cp_read_vlq_u32(reader, &root));
+        if (header != S7COMMPLUS_DT_BLOB || root > 1) return S7COMMPLUS_ERR_MALFORMED;
+        S7CP_TRY(s7cp_read_vlq_u32(reader, &length));
+        S7CP_TRY(s7cp_read_bytes(reader, length, &bytes));
+    }
+}
+
 s7commplus_status s7cp_read_blob_body(s7cp_reader *reader, s7commplus_pvalue *value) {
     s7cp_reader probe = *reader;
     uint32_t root, length;
@@ -87,6 +112,11 @@ s7commplus_status s7cp_read_blob_body(s7cp_reader *reader, s7commplus_pvalue *va
     if (root >= 2) {
         S7CP_TRY(s7cp_read_u64(&probe, &value->blob_header));
         S7CP_TRY(s7cp_read_vlq_u32(&probe, &value->blob_flags));
+        if (value->blob_flags == 0) {
+            S7CP_TRY(read_blob_members(&probe, value));
+            *reader = probe;
+            return S7COMMPLUS_OK;
+        }
         if (value->blob_flags != 0x02 && value->blob_flags != 0x03 && value->blob_flags != 0x83) {
             return S7COMMPLUS_ERR_MALFORMED;
         }

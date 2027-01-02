@@ -19,6 +19,10 @@
 #define S7CP_ID_BLOCK_ALARM_DESCRIPTION 7853u
 #define S7CP_ID_ES_INFO 0x8A11FFFFu
 #define S7CP_ID_CONSTANTS_GLOBAL_SYMBOLICS 4275u
+#define S7CP_ID_STATION 0x30u /* the CPU object, whose name is the station name */
+#define S7CP_ID_STATION_NAME 233u
+#define S7CP_ID_NETWORK_PARAMETERS 0x4Du /* the PROFINET interface X1 */
+#define S7CP_ID_NETWORK_PARAMETER_RECORDS 3586u
 #define S7CP_ID_JOB_CONTAINER 7u
 #define S7CP_ID_MEASUREMENTS 116u
 #define S7CP_ID_JOB_ENABLED_CONFIGURED 2687u
@@ -48,6 +52,9 @@ s7commplus_status s7cp_parse_text_list_names(const s7cp_tree *tree, s7commplus_t
 s7commplus_status s7cp_add_prodiag_names(s7commplus_text_lists *lists);
 s7commplus_status s7cp_parse_alarm_classes(const s7cp_tree *tree, s7commplus_alarm_class **classes, size_t *count);
 s7commplus_status s7cp_parse_program_structure(const s7cp_tree *tree, s7commplus_program_structure *structure);
+/* `name` is a string to free, or NULL when the object does not carry it. */
+s7commplus_status s7cp_parse_station_name(const s7cp_tree *tree, char **name);
+s7commplus_status s7cp_parse_network_parameters(const s7cp_tree *tree, s7commplus_network_parameters *parameters);
 s7commplus_status s7cp_parse_traces(const s7cp_tree *tree, s7commplus_trace **traces, size_t *count);
 s7commplus_status s7cp_parse_stored_traces(const s7cp_tree *tree, s7commplus_stored_trace **traces, size_t *count);
 s7commplus_status s7cp_watch_result(const s7commplus_notification *notification, s7commplus_block_watch_result *result);

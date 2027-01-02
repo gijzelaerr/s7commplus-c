@@ -603,6 +603,24 @@ public:
         s7commplus_program_structure_clear(&c);
         return out;
     }
+    /// The CPU's name in the TIA project; empty when the PLC does not send one.
+    std::optional<std::string> read_station_name() {
+        char* name = nullptr;
+        check(s7commplus_read_station_name(get(), &name));
+        if (name == nullptr) return std::nullopt;
+        std::string out = name;
+        s7commplus_free(name);
+        return out;
+    }
+    /// The IP address, subnet mask, router and PROFINET device name of the interface X1.
+    NetworkParameters read_network_parameters() {
+        s7commplus_network_parameters c;
+        check(s7commplus_read_network_parameters(get(), &c));
+        NetworkParameters out{c.address, c.subnet_mask, c.router, std::nullopt};
+        if (c.device_name != nullptr) out.device_name = c.device_name;
+        s7commplus_network_parameters_clear(&c);
+        return out;
+    }
     CycleTime read_cycle_time() {
         s7commplus_cycle_time c;
         check(s7commplus_read_cycle_time(get(), &c));

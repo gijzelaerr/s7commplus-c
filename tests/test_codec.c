@@ -359,7 +359,21 @@ static void test_reference_list(void) {
     CHECK(s7cp_decode_reference_list(data, size, &counter, &values, &items, &count, &consumed) == S7COMMPLUS_ERR_PROTOCOL);
 }
 
+/* A type-safe BLOB with flags 0 holds members up to the key 0, as in attribute 7921 of a PLC's
+ * CPU object. */
+static void test_blob_with_members(void) {
+    uint8_t data[64];
+    size_t size = from_hex("00148e380000000000000000008e39001400008e3a00140002aabb00", data), consumed = 0;
+    s7commplus_pvalue value;
+    CHECK(s7commplus_pvalue_decode(data, size, &value, &consumed) == S7COMMPLUS_OK && consumed == size);
+    CHECK(value.blob_root == 1848 && value.data == data + 13 && value.size == size - 14);
+    for (size_t part = 0; part < size; part++) {
+        CHECK(s7commplus_pvalue_decode(data, part, &value, &consumed) != S7COMMPLUS_OK);
+    }
+}
+
 int main(void) {
+    test_blob_with_members();
     test_vlq_encoders();
     test_requests();
     test_read_reply();

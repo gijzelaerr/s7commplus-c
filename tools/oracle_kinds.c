@@ -240,10 +240,11 @@ static int plcsim_kind(const char *kind, const uint8_t *data, size_t size, s7cp_
         free(sealed);
         return 1;
     }
-    if (strcmp(kind, "plcsimecho") == 0) {
+    if (strcmp(kind, "plcsimecho") == 0 || strcmp(kind, "legacyoms") == 0) {
         s7cp_buf patched;
         s7cp_buf_init(&patched);
-        s7cp_append_plcsim_session_version(&patched, data, size);
+        if (strcmp(kind, "legacyoms") == 0) s7cp_append_legacy_oms_session_version(&patched, data, size);
+        else s7cp_append_plcsim_session_version(&patched, data, size);
         if (patched.size == 0) put(out, "-");
         else put_hex(out, patched.data, patched.size);
         s7cp_buf_free(&patched);
@@ -797,6 +798,8 @@ int s7cp_oracle_kind(const char *kind, const uint8_t *data, size_t size, s7cp_bu
     }
     if (strcmp(kind, "inflate") == 0) return inflate_kind(data, size, out);
     if (strcmp(kind, "presets") == 0) return presets(data, size, out);
-    if (strcmp(kind, "gcm24") == 0 || strncmp(kind, "plcsim", 6) == 0) return plcsim_kind(kind, data, size, out);
+    if (strcmp(kind, "gcm24") == 0 || strcmp(kind, "legacyoms") == 0 || strncmp(kind, "plcsim", 6) == 0) {
+        return plcsim_kind(kind, data, size, out);
+    }
     return s7cp_oracle_program_kind(kind, data, size, out);
 }

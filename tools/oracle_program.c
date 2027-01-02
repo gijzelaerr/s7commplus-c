@@ -185,6 +185,25 @@ static int languages(const s7cp_tree *tree, s7cp_buf *out) {
     return 1;
 }
 
+static int station(const s7cp_tree *tree, s7cp_buf *out) {
+    char *name;
+    if (s7cp_parse_station_name(tree, &name) != S7COMMPLUS_OK) return 0;
+    if (name != NULL) put_str_hex(out, name);
+    else put(out, "-");
+    free(name);
+    return 1;
+}
+
+static int network(const s7cp_tree *tree, s7cp_buf *out) {
+    s7commplus_network_parameters p;
+    if (s7cp_parse_network_parameters(tree, &p) != S7COMMPLUS_OK) return 0;
+    put(out, "%s/%s/%s/", p.address, p.subnet_mask, p.router);
+    if (p.device_name != NULL) put_str_hex(out, p.device_name);
+    else put(out, "-");
+    s7commplus_network_parameters_clear(&p);
+    return 1;
+}
+
 static int list_names(const s7cp_tree *tree, s7cp_buf *out) {
     s7commplus_text_lists lists;
     memset(&lists, 0, sizeof lists);
@@ -607,7 +626,8 @@ int s7cp_oracle_program_kind(const char *kind, const uint8_t *data, size_t size,
         const char *name;
         int (*read)(const s7cp_tree *tree, s7cp_buf *out);
     } REPLY_KINDS[] = {{"languages", languages},       {"listnames", list_names}, {"alarmclasses", alarm_classes},
-                       {"program", program_structure}, {"traces", traces},        {"measurements", measurements}};
+                       {"program", program_structure}, {"traces", traces},        {"measurements", measurements},
+                       {"station", station},          {"network", network}};
     static const struct {
         const char *name;
         int (*read)(spec *s, s7cp_buf *out);
@@ -625,10 +645,11 @@ int s7cp_oracle_program_kind(const char *kind, const uint8_t *data, size_t size,
         free(s);
         return ok;
     }
+    const size_t REPLY_COUNT = sizeof REPLY_KINDS / sizeof REPLY_KINDS[0];
     size_t language_kind = 0, reply_kind = 0;
     while (language_kind < 2 && strcmp(kind, LANGUAGE_KINDS[language_kind].name) != 0) language_kind++;
-    while (reply_kind < 6 && strcmp(kind, REPLY_KINDS[reply_kind].name) != 0) reply_kind++;
-    if (language_kind == 2 && reply_kind == 6) return -1;
+    while (reply_kind < REPLY_COUNT && strcmp(kind, REPLY_KINDS[reply_kind].name) != 0) reply_kind++;
+    if (language_kind == 2 && reply_kind == REPLY_COUNT) return -1;
     size_t skip = language_kind < 2 ? 2 : 0;
     if (size < skip) return 0;
     s7cp_tree tree;
