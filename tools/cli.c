@@ -3,7 +3,8 @@
  *   s7commplus-cli [OPTIONS] HOST PORT COMMAND [ARGS...]
  *
  * Options: --version (print the version and exit), --tls, --auto-reconnect, --ca FILE, --cert FILE,
- *          --key FILE, --pin SHA256HEX, --timeout MS, --tsap NAME, --max-items N, --max-bytes N, --max-parallel N, --user NAME,
+ *          --key FILE, --pin SHA256HEX, --insecure (TLS with any certificate), --timeout MS, --tsap NAME,
+ *          --max-items N, --max-bytes N, --max-parallel N, --user NAME,
  *          --session-role N (the role to ask for: 1 is what TIA Portal sends, 2 an HMI),
  *          --session-key-fingerprint FF:HHHHHHHHHHHHHHHH (the public key of a V1 SessionKey PLC
  *          that names only its key family), --zlib-dicts DIR (the preset dictionaries for
@@ -126,9 +127,9 @@
 #include "s7commplus/comments.h"
 
 static int usage(void) {
-    fputs("usage: s7commplus-cli [--tls] [--auto-reconnect] [--ca FILE] [--cert FILE] [--key FILE] [--pin HEX] [--timeout MS]\n"
-          "                      [--tsap NAME] [--max-items N] [--max-bytes N] [--max-parallel N] [--user NAME]\n"
-          "                      [--session-role N] [--zlib-dicts DIR]\n"
+    fputs("usage: s7commplus-cli [--tls] [--auto-reconnect] [--ca FILE] [--cert FILE] [--key FILE]\n"
+          "                      [--pin HEX] [--insecure] [--timeout MS] [--tsap NAME] [--max-items N] [--max-bytes N]\n"
+          "                      [--max-parallel N] [--user NAME] [--session-role N] [--zlib-dicts DIR]\n"
           "                      HOST PORT COMMAND [ARGS...]\n",
           stderr);
     return 2;
@@ -1023,6 +1024,11 @@ int main(int argc, char **argv) {
             options.use_tls = 1;
             continue;
         }
+        if (strcmp(option, "--insecure") == 0) {
+            options.use_tls = 1;
+            options.tls_allow_untrusted = 1;
+            continue;
+        }
         if (strcmp(option, "--auto-reconnect") == 0) {
             options.auto_reconnect = 1;
             continue;
@@ -1078,6 +1084,15 @@ int main(int argc, char **argv) {
         int code = failure(client, status);
         s7commplus_client_free(client);
         return code;
+    }
+    if (options.tls_allow_untrusted && options.tls_ca_file == NULL && options.tls_cert_fingerprint == NULL) {
+        uint8_t fingerprint[32];
+        fputs("warning: --insecure accepts any certificate", stderr);
+        if (s7commplus_client_peer_certificate_fingerprint(client, fingerprint) == S7COMMPLUS_OK) {
+            fputs("; this one is --pin ", stderr);
+            for (size_t i = 0; i < sizeof fingerprint; i++) fprintf(stderr, "%02x", fingerprint[i]);
+        }
+        fputc('\n', stderr);
     }
     int code = run(client, argc - index - 2, argv + index + 2);
     s7commplus_client_free(client);

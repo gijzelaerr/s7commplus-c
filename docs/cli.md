@@ -15,10 +15,11 @@ so it stays out of the process list.
 
 | Option | Meaning |
 |---|---|
-| `--tls` | connect over TLS (V2 and V3 PLCs) |
+| `--tls` | connect over TLS (V2 and V3 PLCs); needs `--ca`, `--pin` or `--insecure` |
 | `--auto-reconnect` | retry a read once on a new session after a lost connection |
 | `--ca FILE` | verify the PLC certificate against this PEM CA |
 | `--pin SHA256HEX` | pin the PLC certificate's SHA-256 |
+| `--insecure` | connect over TLS and accept any certificate when there is no `--ca` and no `--pin`; prints the certificate's SHA-256 to pin |
 | `--cert FILE`, `--key FILE` | client certificate and key |
 | `--timeout MS` | connect and request timeout |
 | `--tsap NAME` | called TSAP (default `SIMATIC-ROOT-HMI`) |
@@ -93,5 +94,5 @@ Exit status: 0 on success, 1 on a failure, 2 on a usage error.
 
 ```console
 s7commplus-cli --tls --pin AB:CD:... 192.168.0.1 102 read 1 0 4
-S7COMMPLUS_PASSWORD=secret s7commplus-cli --tls 192.168.0.1 102 info
+S7COMMPLUS_PASSWORD=secret s7commplus-cli --tls --pin AB:CD:... 192.168.0.1 102 info
 ```

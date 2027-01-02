@@ -1,12 +1,13 @@
 // Connect, write a few bytes to DB2, read them back, read two regions at once, and read
 // what the CPU reports about itself.
 //
-//   s7commplus-example-cpp HOST [PORT] [--tls]
+//   s7commplus-example-cpp HOST [PORT [SHA256]]
+//
+// With the SHA-256 fingerprint of the PLC's certificate the session runs over TLS.
 //
 // Writes to DB2 at offset 0: use an isolated, non-safety-critical PLC or the emulator.
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <iostream>
 #include <vector>
 
@@ -14,13 +15,16 @@
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "usage: s7commplus-example-cpp HOST [PORT] [--tls]\n";
+        std::cerr << "usage: s7commplus-example-cpp HOST [PORT [SHA256]]\n";
         return 2;
     }
     s7commplus::ConnectOptions options;
     options.host = argv[1];
     if (argc > 2) options.port = static_cast<std::uint16_t>(std::atoi(argv[2]));
-    options.use_tls = argc > 3 && std::strcmp(argv[3], "--tls") == 0;
+    if (argc > 3) {
+        options.use_tls = true;
+        options.tls_cert_fingerprint = argv[3];
+    }
     try {
         s7commplus::Client client;
         client.connect(options);

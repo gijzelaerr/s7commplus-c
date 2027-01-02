@@ -1081,6 +1081,12 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
             return fail(client, S7COMMPLUS_ERR_ARGUMENT, "the certificate fingerprint is not 32 bytes of hex");
         }
     }
+    if (options->use_tls && options->tls_ca_file == NULL && options->tls_cert_fingerprint == NULL &&
+        !options->tls_allow_untrusted) {
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT,
+                    "TLS needs a CA file or a certificate fingerprint to check the PLC's certificate, or "
+                    "tls_allow_untrusted to accept any");
+    }
     status = s7cp_transport_connect(&client->transport, options->host, options->port ? options->port : 102, LOCAL_TSAP,
                                     (const uint8_t *)tsap, strlen(tsap), client->deadline_ms, client->error,
                                     sizeof client->error);

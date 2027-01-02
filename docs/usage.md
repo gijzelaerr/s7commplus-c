@@ -29,7 +29,7 @@ The client negotiates the protocol version with the PLC:
 |---|---|
 | S7-1200/1500 with old firmware (V1) | none |
 | S7-1200/1500 V1 with the SessionKey handshake | none; the client recognises the key family from the PLC's reply |
-| V2 and V3 PLCs with TLS | `use_tls = 1` |
+| V2 and V3 PLCs with TLS | `use_tls = 1` and a way to check the certificate, see below |
 
 `s7commplus_client_protocol_version()`, `s7commplus_client_tls_active()` and
 `s7commplus_client_session_key_fingerprint()` tell what was negotiated.
@@ -44,8 +44,14 @@ options.tls_cert_file = "client.pem";        /* a client certificate, if the PLC
 options.tls_key_file = "client-key.pem";
 ```
 
-Without a CA file or a fingerprint the PLC's certificate is not verified, which a
-self-signed PLC certificate often requires; pin its fingerprint where you can.
+One of the two is needed: without them `connect()` returns `S7COMMPLUS_ERR_ARGUMENT` before it
+sends anything. PLC certificates are often self-signed; pin the fingerprint of such a one. To
+read it, connect once on a network you trust with `s7commplus-cli --insecure HOST 102 info`,
+which prints it, or with `tls_allow_untrusted = 1` and
+`s7commplus_client_peer_certificate_fingerprint()`.
+
+`tls_allow_untrusted = 1` accepts any certificate. The session is then encrypted, but someone on
+the network can pose as the PLC and read the password.
 
 ### Passwords
 
@@ -351,6 +357,7 @@ instead of free functions:
 s7commplus::ConnectOptions options;
 options.host = "192.168.0.1";
 options.use_tls = true;
+options.tls_cert_fingerprint = "AB:CD:...";
 options.password = "secret";
 
 s7commplus::Client client;

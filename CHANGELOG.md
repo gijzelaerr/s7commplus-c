@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Breaking:** the PLC's certificate is checked by default. With `use_tls`, `connect()` needs `tls_ca_file` or
+  `tls_cert_fingerprint`; without one it returns `S7COMMPLUS_ERR_ARGUMENT`. It used to accept any certificate.
+
+  *Upgrade note:* connect once on a network you trust with `s7commplus-cli --insecure HOST 102 info`, which prints the
+  certificate's fingerprint, and set it as `tls_cert_fingerprint`. `tls_allow_untrusted = 1` keeps the old behaviour,
+  with which someone on the network can pose as the PLC and read the password. In `s7commplus-cli`, `--tls` needs
+  `--ca`, `--pin` or the new `--insecure`. `s7commplus_connect_options` has a new field, so code that uses it must be
+  compiled again.
 - The client asks the PLC for no ServerSession.Role. It asked for role 1, which TIA Portal uses, and
   an S7-1200 was reported to refuse one of the two while the other is connected
   (gijzelaerr/s7commplus-python#11). `session_role` in the connect options asks for a role; 1 is the old behaviour.
