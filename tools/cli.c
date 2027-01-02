@@ -141,6 +141,13 @@ static unsigned long long number(const char *text, int *ok) {
     return value;
 }
 
+/* `number`, refusing what is over `most`: cut to its type, such a data block or offset would name another place. */
+static unsigned long long number_up_to(const char *text, unsigned long long most, int *ok) {
+    unsigned long long value = number(text, ok);
+    if (value > most) *ok = 0;
+    return value;
+}
+
 /* The callbacks `callback` added: each counts the notifications it saw. */
 typedef struct counted_callback {
     uint32_t id;
@@ -658,8 +665,8 @@ static int run(s7commplus_client *client, int argc, char **argv) {
         return code;
     }
     if (strcmp(command, "read") == 0 && argc == 4) {
-        uint16_t db = (uint16_t)number(argv[1], &ok);
-        uint32_t start = (uint32_t)number(argv[2], &ok);
+        uint16_t db = (uint16_t)number_up_to(argv[1], UINT16_MAX, &ok);
+        uint32_t start = (uint32_t)number_up_to(argv[2], UINT32_MAX, &ok);
         size_t size = (size_t)number(argv[3], &ok);
         if (!ok) return usage();
         uint8_t *data = malloc(size + 1);
@@ -669,8 +676,8 @@ static int run(s7commplus_client *client, int argc, char **argv) {
         return status == S7COMMPLUS_OK ? 0 : failure(client, status);
     }
     if (strcmp(command, "write") == 0 && argc == 4) {
-        uint16_t db = (uint16_t)number(argv[1], &ok);
-        uint32_t start = (uint32_t)number(argv[2], &ok);
+        uint16_t db = (uint16_t)number_up_to(argv[1], UINT16_MAX, &ok);
+        uint32_t start = (uint32_t)number_up_to(argv[2], UINT32_MAX, &ok);
         uint8_t *data;
         size_t size;
         if (!ok || !parse_hex(argv[3], &data, &size)) return usage();
@@ -692,8 +699,8 @@ static int run(s7commplus_client *client, int argc, char **argv) {
             }
             *first = '\0';
             *second = '\0';
-            items[index].db = (uint16_t)number(spec, &ok);
-            items[index].start = (uint32_t)number(first + 1, &ok);
+            items[index].db = (uint16_t)number_up_to(spec, UINT16_MAX, &ok);
+            items[index].start = (uint32_t)number_up_to(first + 1, UINT32_MAX, &ok);
             if (writing) {
                 if (!parse_hex(second + 1, &items[index].data, &items[index].size)) ok = 0;
             } else {
