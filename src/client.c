@@ -3681,6 +3681,7 @@ static const s7commplus_variable *find_tag(const s7commplus_client *client, cons
 }
 
 s7commplus_status s7commplus_resolve_tag(s7commplus_client *client, const char *name, const s7commplus_variable **tag) {
+    *tag = NULL;
     if (name == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no tag name");
     if (client->catalog_count == 0) S7CP_TRY(s7commplus_refresh_tag_catalog(client));
     const s7commplus_variable *found = find_tag(client, name);
