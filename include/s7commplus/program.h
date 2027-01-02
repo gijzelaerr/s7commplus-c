@@ -207,6 +207,25 @@ s7commplus_status s7commplus_read_program_structure(s7commplus_client *client, s
 /** Free what the structure holds, leaving it empty. */
 void s7commplus_program_structure_clear(s7commplus_program_structure *structure);
 
+/* --- The CPU's name and interface --- */
+
+/** Read the CPU's name in the TIA project, such as "PLC_1": a string to free with
+ * s7commplus_free, or NULL when the PLC does not send one. */
+s7commplus_status s7commplus_read_station_name(s7commplus_client *client, char **name);
+
+/** The settings of a PLC's PROFINET interface X1. */
+typedef struct s7commplus_network_parameters {
+    char address[16];     /**< the IPv4 address, such as "192.168.0.1" */
+    char subnet_mask[16]; /**< the subnet mask */
+    char router[16];      /**< the default gateway, "0.0.0.0" when none is set */
+    char *device_name;    /**< the PROFINET device name, or NULL when the PLC did not send one */
+} s7commplus_network_parameters;
+
+/** Read the settings of the interface X1. Free with s7commplus_network_parameters_clear. */
+s7commplus_status s7commplus_read_network_parameters(s7commplus_client *client, s7commplus_network_parameters *parameters);
+/** Free what the parameters hold, leaving them empty. */
+void s7commplus_network_parameters_clear(s7commplus_network_parameters *parameters);
+
 /* --- The CPU's use and limits --- */
 
 /** The cycle times that TIA Portal's "Online & diagnostics" shows, in nanoseconds. */

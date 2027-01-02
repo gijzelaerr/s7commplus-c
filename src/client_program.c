@@ -187,6 +187,32 @@ s7commplus_status s7commplus_read_program_structure(s7commplus_client *client, s
     return parsed(client, status, "program structure");
 }
 
+/* --- The CPU's name and interface --- */
+
+s7commplus_status s7commplus_read_station_name(s7commplus_client *client, char **name) {
+    static const uint32_t ATTRIBUTES[] = {S7CP_ID_STATION_NAME};
+    if (name == NULL) return s7cp_client_fail(client, S7COMMPLUS_ERR_ARGUMENT, "no place for the station name");
+    *name = NULL;
+    RETRY_READ(client, s7commplus_read_station_name(client, name));
+    explored objects;
+    S7CP_TRY(explore(client, S7CP_ID_STATION, ATTRIBUTES, 1, 0, &objects));
+    s7commplus_status status = s7cp_parse_station_name(&objects.tree, name);
+    explored_free(&objects);
+    return parsed(client, status, "station name");
+}
+
+s7commplus_status s7commplus_read_network_parameters(s7commplus_client *client, s7commplus_network_parameters *parameters) {
+    static const uint32_t ATTRIBUTES[] = {S7CP_ID_NETWORK_PARAMETER_RECORDS};
+    if (parameters == NULL) return s7cp_client_fail(client, S7COMMPLUS_ERR_ARGUMENT, "no place for the network parameters");
+    memset(parameters, 0, sizeof *parameters);
+    RETRY_READ(client, s7commplus_read_network_parameters(client, parameters));
+    explored objects;
+    S7CP_TRY(explore(client, S7CP_ID_NETWORK_PARAMETERS, ATTRIBUTES, 1, 0, &objects));
+    s7commplus_status status = s7cp_parse_network_parameters(&objects.tree, parameters);
+    explored_free(&objects);
+    return parsed(client, status, "network parameters");
+}
+
 /* --- The CPU's variables --- */
 
 /* Read variables of `object`, or the communication limits when `variables` is NULL. */

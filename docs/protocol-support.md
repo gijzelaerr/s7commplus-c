@@ -35,6 +35,7 @@ this library with it.
 | Block properties (sizes, times, titles, comments, IdentES header, data block kind) | supported |
 | TIA comments, resolved onto variable names (`get_comments`) | supported (experimental, as in the Python client) |
 | Tag details (retain, accessible, writable, visible), SFBs, SFCs and failsafe blocks | supported |
+| Station name and network parameters | supported |
 | Cycle time, memory usage, communication limits | supported |
 | Text lists, project languages, configured alarm texts, alarm classes, program folders | supported (experimental, as in the Python client) |
 | Data block snapshots: take, load, reset to start values | supported (loading needs session role 1; no S7-1200 is known to accept it) |

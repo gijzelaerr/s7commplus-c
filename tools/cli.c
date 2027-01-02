@@ -97,6 +97,8 @@
  *                                          priority, and texts with the text lists filled in
  *   program-structure                      the blocks and tag tables with their folders
  *   tag-details                            per tag: name, retain, accessible, writable, visible
+ *   station-name                           the CPU's name in the TIA project
+ *   network-parameters                     the address, mask, router and device name of interface X1
  *   cycle-time, memory-usage, limits       one "NAME VALUE" line each (nanoseconds, bytes)
  *   snapshot DB                            all values of a data block
  *   traces, stored-traces                  the trace jobs, or the saved measurements

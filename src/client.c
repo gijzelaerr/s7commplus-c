@@ -1196,14 +1196,20 @@ static s7commplus_status connect_session(s7commplus_client *client, const s7comm
         s7cp_buf_clear(&data);
         if (keyed) {
             s7cp_encode_request_header(&data, S7CP_FN_SET_MULTI_VARIABLES, sequence, client->session_id, 0x34);
-            if (client->key_family == S7CP_KEY_FAMILY_PLCSIM) {
-                /* PLCSIM refuses the later legitimation unless the echo carries the
-                 * S7-1500 values of elements 315-318. */
+            int plcsim = client->key_family == S7CP_KEY_FAMILY_PLCSIM;
+            if (plcsim || (options->password != NULL && options->password[0] != '\0')) {
+                /* PLCSIM refuses the later legitimation unless the echo carries the S7-1500
+                 * values of elements 315-318, newer firmware unless it carries a legacy SystemOMS. */
                 s7cp_buf echo;
                 s7cp_buf_init(&echo);
-                s7cp_append_plcsim_session_version(&echo, client->session_version, client->session_version_size);
+                if (plcsim) {
+                    s7cp_append_plcsim_session_version(&echo, client->session_version, client->session_version_size);
+                } else {
+                    s7cp_append_legacy_oms_session_version(&echo, client->session_version,
+                                                           client->session_version_size);
+                }
                 s7cp_encode_keyed_session_setup(&data, client->session_id, echo.data, echo.size, security_key.data,
-                                                security_key.size, 0);
+                                                security_key.size, plcsim ? 0 : client->blob_key_signs);
                 if (echo.failed) data.failed = 1;
                 s7cp_buf_free(&echo);
             } else {

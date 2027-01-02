@@ -160,6 +160,14 @@ struct ProgramStructure {
     }
 };
 
+/// The settings of a PLC's PROFINET interface X1 (s7commplus_network_parameters).
+struct NetworkParameters {
+    std::string address;
+    std::string subnet_mask;
+    std::string router;
+    std::optional<std::string> device_name;
+};
+
 /// The CPU's cycle times in nanoseconds (s7commplus_cycle_time).
 struct CycleTime {
     std::optional<std::int64_t> current_ns;

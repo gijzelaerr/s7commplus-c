@@ -1,5 +1,6 @@
 #include "program_internal.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -225,6 +226,88 @@ static char *object_text(const s7cp_tree *tree, size_t object, uint32_t id) {
     const s7cp_value *value = s7cp_object_value(tree, object, id);
     if (value == NULL || value->kind != S7CP_VALUE_SCALAR || value->datatype != S7COMMPLUS_DT_WSTRING) return copy_text("");
     return utf8_text(value->scalar.data, value->scalar.size);
+}
+
+/* --- The station name and network parameters (s7commplus network.py) ---
+ *
+ * The layouts come from replies of a CPU 1211C FW V4.7, a CPU 1512SP F-1 PN FW V1.8.4, a CPU
+ * 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6 (gijzelaerr/s7commplus-python#298). */
+
+#define NETWORK_IP_RECORD 4097u
+#define NETWORK_NAME_RECORD 4100u
+
+s7commplus_status s7cp_parse_station_name(const s7cp_tree *tree, char **name) {
+    *name = NULL;
+    size_t station = s7cp_find_object(tree, S7CP_ID_STATION);
+    if (station == tree->count) return S7COMMPLUS_ERR_MALFORMED;
+    const s7cp_value *value = s7cp_object_value(tree, station, S7CP_ID_STATION_NAME);
+    if (value == NULL) return S7COMMPLUS_OK;
+    s7cp_buf raw, text;
+    s7cp_buf_init(&raw);
+    s7cp_buf_init(&text);
+    s7cp_value_raw(value, &raw);
+    s7cp_object_name(&text, raw.data != NULL ? raw.data : (const uint8_t *)"", raw.size);
+    s7cp_buf_u8(&text, 0);
+    if (!raw.failed && !text.failed) *name = copy_text((const char *)text.data);
+    s7cp_buf_free(&raw);
+    s7cp_buf_free(&text);
+    return *name != NULL ? S7COMMPLUS_OK : S7COMMPLUS_ERR_NO_MEMORY;
+}
+
+static void put_address(char out[16], const uint8_t *at) {
+    snprintf(out, 16, "%u.%u.%u.%u", (unsigned)at[0], (unsigned)at[1], (unsigned)at[2], (unsigned)at[3]);
+}
+
+/* A record of type 0xA201: its length, 01 00 00 00, the length of the name, two bytes sent as
+ * zero, the ASCII name and zeros up to four bytes. */
+static s7commplus_status network_device_name(const uint8_t *record, size_t size, char **name) {
+    static const uint8_t PREFIX[] = {1, 0, 0, 0};
+    if (size < 12 || s7cp_get_u16(record) != 0xA201 || (size_t)s7cp_get_u16(record + 2) != size - 4 ||
+        memcmp(record + 4, PREFIX, sizeof PREFIX) != 0) {
+        return S7COMMPLUS_ERR_MALFORMED;
+    }
+    size_t length = s7cp_get_u16(record + 8);
+    const uint8_t *text = record + 12;
+    if (length > size - 12) return S7COMMPLUS_ERR_MALFORMED;
+    for (size_t at = 0; at < size - 12; at++) {
+        if (at < length ? text[at] >= 0x80 : text[at] != 0) return S7COMMPLUS_ERR_MALFORMED;
+    }
+    if ((*name = malloc(length + 1)) == NULL) return S7COMMPLUS_ERR_NO_MEMORY;
+    memcpy(*name, text, length);
+    (*name)[length] = '\0';
+    return S7COMMPLUS_OK;
+}
+
+s7commplus_status s7cp_parse_network_parameters(const s7cp_tree *tree, s7commplus_network_parameters *parameters) {
+    static const uint8_t IP_HEADER[] = {0x30, 0, 0, 16, 1, 0, 0, 0};
+    memset(parameters, 0, sizeof *parameters);
+    size_t interface = s7cp_find_object(tree, S7CP_ID_NETWORK_PARAMETERS);
+    if (interface == tree->count) return S7COMMPLUS_ERR_MALFORMED;
+    const s7cp_value *records = s7cp_object_value(tree, interface, S7CP_ID_NETWORK_PARAMETER_RECORDS);
+    if (records == NULL || records->kind != S7CP_VALUE_SPARSE || records->datatype != S7COMMPLUS_DT_BLOB) {
+        return S7COMMPLUS_ERR_MALFORMED;
+    }
+    s7commplus_pvalue ip = {0}, name = {0}, record;
+    int has_ip = 0, has_name = 0;
+    uint32_t key;
+    s7cp_value_iter iter;
+    s7cp_value_iter_init(&iter, records);
+    while (s7cp_value_iter_next(&iter, &key, &record)) {
+        if (key == NETWORK_IP_RECORD && !has_ip) has_ip = 1, ip = record;
+        if (key == NETWORK_NAME_RECORD && !has_name) has_name = 1, name = record;
+    }
+    if (!has_ip || ip.size != 20 || memcmp(ip.data, IP_HEADER, sizeof IP_HEADER) != 0) return S7COMMPLUS_ERR_MALFORMED;
+    if (has_name) S7CP_TRY(network_device_name(name.data, name.size, &parameters->device_name));
+    put_address(parameters->address, ip.data + 8);
+    put_address(parameters->subnet_mask, ip.data + 12);
+    put_address(parameters->router, ip.data + 16);
+    return S7COMMPLUS_OK;
+}
+
+void s7commplus_network_parameters_clear(s7commplus_network_parameters *parameters) {
+    if (parameters == NULL) return;
+    free(parameters->device_name);
+    memset(parameters, 0, sizeof *parameters);
 }
 
 /* --- Text libraries: text lists and alarm texts (s7commplus text_library.py) --- */

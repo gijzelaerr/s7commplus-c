@@ -257,6 +257,26 @@ static void show_number(const char *name, s7commplus_optional_i64 value) {
     if (value.has_value) printf("%s %" PRId64 "\n", name, value.value);
 }
 
+static s7commplus_status station_name(s7commplus_client *client, int argc, char **argv) {
+    (void)argc, (void)argv;
+    char *name;
+    s7commplus_status status = s7commplus_read_station_name(client, &name);
+    if (status == S7COMMPLUS_OK) end_text(name != NULL ? name : "");
+    s7commplus_free(name);
+    return status;
+}
+
+static s7commplus_status network_parameters(s7commplus_client *client, int argc, char **argv) {
+    (void)argc, (void)argv;
+    s7commplus_network_parameters found;
+    s7commplus_status status = s7commplus_read_network_parameters(client, &found);
+    if (status != S7COMMPLUS_OK) return status;
+    printf("address %s\nmask %s\nrouter %s\n", found.address, found.subnet_mask, found.router);
+    if (found.device_name != NULL) printf("device-name %s\n", found.device_name);
+    s7commplus_network_parameters_clear(&found);
+    return status;
+}
+
 static s7commplus_status cycle_time(s7commplus_client *client, int argc, char **argv) {
     (void)argc, (void)argv;
     s7commplus_cycle_time time;
@@ -461,6 +481,8 @@ static const struct {
                 {"alarm-classes", "", 0, alarm_classes},
                 {"alarm-messages", "", 0, alarm_messages},
                 {"program-structure", "", 0, program_structure},
+                {"station-name", "", 0, station_name},
+                {"network-parameters", "", 0, network_parameters},
                 {"cycle-time", "", 0, cycle_time},
                 {"memory-usage", "", 0, memory_usage},
                 {"limits", "", 0, limits},
