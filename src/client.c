@@ -2344,21 +2344,50 @@ s7commplus_status s7commplus_list_datablocks(s7commplus_client *client, s7commpl
     return S7COMMPLUS_OK;
 }
 
-/* The type-info RID of a data block: the first 4 bytes of its LID 1, 0 when it has none. */
-static s7commplus_status type_info_rid(s7commplus_client *client, uint32_t rid, uint32_t *out) {
+/* The type-info RID of each of `count` data blocks: the first 4 bytes of its LID 1, 0 when it has
+ * none. Sets `answered` when the PLC gave a value for one of them. */
+static s7commplus_status read_type_info_rids(s7commplus_client *client, const uint32_t *rids, size_t count, uint32_t *out,
+                                             int *answered) {
     static const uint32_t lid = 1;
-    s7commplus_symbol_address address = {rid, &lid, 1, 0};
-    uint8_t *value = NULL;
-    size_t size = 0;
-    *out = 0;
-    s7commplus_status status = s7commplus_read_symbolic(client, &address, &value, &size);
-    if (status == S7COMMPLUS_OK) {
-        if (size >= 4) *out = s7cp_get_u32(value);
-        free(value);
-        return S7COMMPLUS_OK;
+    s7cp_address *addresses = calloc(count, sizeof *addresses);
+    s7cp_read_result *results = calloc(count, sizeof *results);
+    s7commplus_status status = S7COMMPLUS_OK;
+    *answered = 0;
+    if (addresses == NULL || results == NULL) {
+        free(addresses);
+        free(results);
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
     }
+    for (size_t i = 0; i < count; i++) {
+        s7commplus_symbol_address symbol = {rids[i], &lid, 1, 0};
+        s7cp_buf_init(&results[i].value);
+        if (status == S7COMMPLUS_OK) status = symbol_address(client, &symbol, &addresses[i]);
+    }
+    if (status == S7COMMPLUS_OK) status = read_in_batches(client, addresses, count, results);
     /* An item the PLC refuses, such as a DB only in load memory, is skipped. */
-    return status == S7COMMPLUS_ERR_PLC ? S7COMMPLUS_OK : status;
+    if (status == S7COMMPLUS_ERR_PLC) status = S7COMMPLUS_OK;
+    for (size_t i = 0; i < count; i++) {
+        out[i] = 0;
+        if (results[i].has_value) {
+            *answered = 1;
+            if (results[i].value.size >= 4) out[i] = s7cp_get_u32(results[i].value.data);
+        }
+        s7cp_buf_free(&results[i].value);
+    }
+    free(addresses);
+    free(results);
+    return status;
+}
+
+static s7commplus_status type_info_rids(s7commplus_client *client, const uint32_t *rids, size_t count, uint32_t *out) {
+    int answered;
+    S7CP_TRY(read_type_info_rids(client, rids, count, out, &answered));
+    /* The PLC may have refused the request as a whole: ask for each data block alone. */
+    for (size_t i = 0; count > 1 && !answered && i < count; i++) {
+        int one;
+        S7CP_TRY(read_type_info_rids(client, rids + i, 1, out + i, &one));
+    }
+    return S7COMMPLUS_OK;
 }
 
 /* A step of a multi-request flow (browse) that lost the connection: some firmware (S7-1200
@@ -2450,19 +2479,35 @@ static s7commplus_status browse_layout(s7commplus_client *client, s7commplus_var
         s7commplus_program_objects_free(blocks, block_count);
         return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
     }
-    size_t root_count = 0;
-    s7commplus_status status = S7COMMPLUS_OK;
-    for (size_t i = 0; i < block_count && status == S7COMMPLUS_OK; i++) {
+    /* The access and type-info RIDs of the blocks with a number, which `roots` has in its first entries. */
+    uint32_t *rids = malloc((block_count > 0 ? block_count : 1) * 2 * sizeof *rids);
+    if (rids == NULL) {
+        free(roots);
+        s7commplus_program_objects_free(blocks, block_count);
+        return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    }
+    uint32_t *type_rids = rids + block_count;
+    size_t numbered = 0, root_count = 0;
+    for (size_t i = 0; i < block_count; i++) {
         if (s7commplus_program_object_number(&blocks[i]) == 0 || blocks[i].rid == 0) continue;
-        uint32_t rid;
-        status = type_info_rid(client, blocks[i].rid, &rid);
-        if (reconnect_for_next_step(client, &status)) status = type_info_rid(client, blocks[i].rid, &rid);
-        if (status != S7COMMPLUS_OK || rid == 0) continue;
-        roots[root_count].name = blocks[i].name;
-        roots[root_count].access_rid = blocks[i].rid;
-        roots[root_count].type_info_rid = rid;
+        roots[numbered].name = blocks[i].name;
+        rids[numbered++] = blocks[i].rid;
+    }
+    s7commplus_status status = S7COMMPLUS_OK;
+    for (size_t first = 0, part; first < numbered && status == S7COMMPLUS_OK; first += part) {
+        part = numbered - first;
+        if (client->max_items > 0 && part > client->max_items) part = client->max_items;
+        status = type_info_rids(client, rids + first, part, type_rids + first);
+        if (reconnect_for_next_step(client, &status)) status = type_info_rids(client, rids + first, part, type_rids + first);
+    }
+    for (size_t i = 0; i < numbered && status == S7COMMPLUS_OK; i++) {
+        if (type_rids[i] == 0) continue; /* a data block in load memory only */
+        roots[root_count].name = roots[i].name;
+        roots[root_count].access_rid = rids[i];
+        roots[root_count].type_info_rid = type_rids[i];
         root_count++;
     }
+    free(rids);
     for (size_t i = 0; i < area_count; i++) {
         roots[root_count].name = areas[i].name;
         roots[root_count].access_rid = areas[i].access_rid;
