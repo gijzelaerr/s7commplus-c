@@ -310,7 +310,8 @@ s7commplus_status s7cp_fragment_verifier_open(s7cp_fragment_verifier *verifier, 
 int s7cp_keyed_id_follows_body(int family, uint16_t function) {
     if (family == S7CP_KEY_FAMILY_PLCSIM) return 1;
     if (function == S7CP_FN_GET_MULTI_VARIABLES || function == S7CP_FN_EXPLORE) return 1;
-    if (function == S7CP_FN_GET_VAR_SUBSTREAMED) return 1;
+    /* a SetVarSubStreamed reply starts with its return value on every CPU seen (s7commplus #360) */
+    if (function == S7CP_FN_GET_VAR_SUBSTREAMED || function == S7CP_FN_SET_VAR_SUBSTREAMED) return 1;
     if (family == S7CP_KEY_FAMILY_S7_1500) {
         return function == S7CP_FN_SET_MULTI_VARIABLES || function == S7CP_FN_SET_VARIABLE ||
                function == S7CP_FN_CREATE_OBJECT || function == S7CP_FN_DELETE_OBJECT;

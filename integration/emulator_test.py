@@ -40,7 +40,8 @@ from collections.abc import Callable
 from typing import Any
 from pathlib import Path
 
-from s7commplus import Client, Server
+import program_checks
+from s7commplus import Client, Server, StoredTrace
 from s7commplus.protocol import AccessLevel, DataType, FunctionCode, Ids, ProtocolVersion
 from s7commplus.v1_session_key.key_derivation import derive_session_key
 from s7commplus.vlq import decode_uint32_vlq, encode_uint32_vlq, encode_uint64_vlq
@@ -779,10 +780,17 @@ def case_reconnect() -> None:
             server.stop()
 
 
-class TimedServer(Server):
+class UntimedServer(Server):
+    """Refuses an EXPLORE of a type-info object, as PLCs did before the emulator answered it."""
+
+    def _type_object(self, explore_id: int) -> Any:
+        return None
+
+
+class TimedServer(UntimedServer):
     """Answers an EXPLORE of a generated type-info object for its modification time (529),
     as PLCSIM Advanced V8.0 does (the capture in s7commplus tests/test_s7_stale_tags.py);
-    the plain emulator refuses it."""
+    so does the plain emulator."""
 
     def _typed_db(self, explore_id: int) -> Any:
         for db in self._data_blocks.values():
@@ -827,7 +835,7 @@ def check_program_changed(server: Server, timed: bool) -> None:
 
 
 def case_program_changed() -> None:
-    for server_class in (Server, TimedServer):
+    for server_class in (UntimedServer, TimedServer):
         server = server_class()
         server.register_db(5, {"temperature": ("Real", 0), "count": ("DInt", 4)}, size=8)
         server.start(host="127.0.0.1", port=0)
@@ -890,6 +898,7 @@ def property_lines(p: Any) -> list[str]:
             out.append(f"{field}\t{getattr(p, field)}")
     if p.type_info_rid is not None:
         out.append(f"type_info_rid\t0x{p.type_info_rid:08x}")
+    out.append(f"is_failsafe\t{'yes' if p.is_failsafe else 'no'}")
     return out
 
 
@@ -915,9 +924,11 @@ def case_block_properties() -> None:
     server.register_program_object(0x8A2002BC, Ids.FB_CLASS_RID, "Alarm", number=700)
     server.register_program_object(0x8A130001, Ids.FC_CLASS_RID, "Scale", number=1)
     server.register_program_object(0x8A320001, Ids.PROGRAM_CYCLE_OB_CLASS_RID, "Main", number=1)
+    server.register_program_object(0x8A200004, Ids.FB_CLASS_RID, "TON", number=4)
+    server.register_program_object(0x8A210014, Ids.FC_CLASS_RID, "BLKMOV", number=20)
     server.start(host="127.0.0.1", port=0)
     try:
-        cases = [("DB", "Recipe"), ("DB", 7), ("DB", 1), ("DB", "DB5"), ("FB", "Counter"), ("FB", 700), ("FC", 1), ("OB", "Main")]
+        cases = [("SFB", "TON"), ("SFC", 20), ("DB", "Recipe"), ("DB", 7), ("DB", 1), ("DB", "DB5"), ("FB", "Counter"), ("FB", 700), ("FC", 1), ("OB", "Main")]
         with Client() as client:
             client.connect("127.0.0.1", port=server.port)
             expected = [property_lines(client.block_properties(block, block_type=kind)) for kind, block in cases]
@@ -927,11 +938,46 @@ def case_block_properties() -> None:
             assert result.returncode == 0, result.stderr
             got = result.stdout.decode("utf-8").replace("\r\n", "\n").splitlines()
             assert got == want, (kind, block, got, want)
-        assert "Tester" in "".join(expected[0]) and "instance" in "".join(expected[0])
+        assert "Tester" in "".join(expected[2]) and "instance" in "".join(expected[2])
         run(server.port, "block-properties", "FB", "Nothing", expect=1)
         run(server.port, "block-properties", "DB", "0", expect=1)
     finally:
         server.stop()
+
+
+def case_program() -> None:
+    """The commands on the program, its texts, the CPU and its jobs. The SessionKey session
+    compares with what the Python client read in the plain one; it uses an S7-1200 key, for
+    which the emulator lays out the reply to a DeleteObject as PLCs do."""
+    for session_key in (False, True):
+        server = (
+            SessionKeyServer(
+                public_key_fingerprint="01:BD426B091F08731A", session_challenge=CHALLENGE, session_key=SESSION_KEY
+            )
+            if session_key
+            else Server(protocol_version=ProtocolVersion.V1)
+        )
+        server.register_raw_db(1, bytearray(range(16)))
+        server.register_raw_db(7, bytearray(4)).titles = {1033: "Recipe data", 1031: "Rezeptdaten"}
+        server.stored_traces[0x71000002] = StoredTrace(
+            0x71000002, "Motor", None, None, 3, 1000, b"req", b"trg", b"int", b"res", b"samples"
+        )
+        # The 49th session would else have the id of the PROFINET interface.
+        setattr(server, "_next_session_id", 0x3C0)
+        server.start(host="127.0.0.1", port=0)
+        key = KEY2_FLAGS if session_key else []
+
+        def cli(port: int, *args: str, flags: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
+            command = [CLI, *key, *flags, "127.0.0.1", str(port), *args]
+            return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=TIMEOUT)
+
+        def expect(condition: bool, message: str) -> None:
+            assert condition, message
+
+        try:
+            program_checks.program_checks(cli, expect, server.port, session_key)
+        finally:
+            server.stop()
 
 
 def escaped(text: str) -> str:
@@ -1301,6 +1347,7 @@ def main() -> int:
         ("explore_xml", case_explore_xml),
         ("block properties", case_block_properties),
         ("comments", case_comments),
+        ("program", case_program),
     ]
     if tls_available():
         cases.append(("V2 over TLS", case_v2_tls))

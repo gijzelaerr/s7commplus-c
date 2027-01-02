@@ -2,9 +2,10 @@
  * legitimation, type-info, notification and alarm kinds: each reads its input as
  * DecodeMain.lean does and writes its RESULT. Shared by the C and C++ oracles. */
 #include "oracle_kinds.h"
+#include "oracle_program.h"
+#include "oracle_put.h"
 
 #include <inttypes.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,31 +28,6 @@
 #include "s7commplus/legitimation.h"
 #include "s7commplus/pvalue.h"
 #include "s7commplus/vlq.h"
-
-static void put(s7cp_buf *out, const char *format, ...) {
-    char text[256];
-    va_list args;
-    va_start(args, format);
-    int n = vsnprintf(text, sizeof text, format, args);
-    va_end(args);
-    if (n > 0) s7cp_buf_append(out, text, (size_t)n < sizeof text ? (size_t)n : sizeof text - 1);
-}
-
-static void put_hex(s7cp_buf *out, const uint8_t *data, size_t size) {
-    static const char digits[] = "0123456789abcdef";
-    for (size_t i = 0; i < size; i++) {
-        char pair[2] = {digits[data[i] >> 4], digits[data[i] & 15]};
-        s7cp_buf_append(out, pair, 2);
-    }
-}
-
-static void put_str_hex(s7cp_buf *out, const char *text) { put_hex(out, (const uint8_t *)text, strlen(text)); }
-
-static void put_text_hex(s7cp_buf *out, const char *text) {
-    if (text == NULL || *text == '\0') s7cp_buf_append(out, "-", 1);
-    else put_hex(out, (const uint8_t *)text, strlen(text));
-}
-
 
 static void put_pvalue_bytes(s7cp_buf *out, const s7commplus_pvalue *value) {
     size_t length = s7commplus_pvalue_raw(value, NULL, 0);
@@ -822,5 +798,5 @@ int s7cp_oracle_kind(const char *kind, const uint8_t *data, size_t size, s7cp_bu
     if (strcmp(kind, "inflate") == 0) return inflate_kind(data, size, out);
     if (strcmp(kind, "presets") == 0) return presets(data, size, out);
     if (strcmp(kind, "gcm24") == 0 || strncmp(kind, "plcsim", 6) == 0) return plcsim_kind(kind, data, size, out);
-    return -1;
+    return s7cp_oracle_program_kind(kind, data, size, out);
 }

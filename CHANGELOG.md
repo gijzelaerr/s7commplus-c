@@ -7,6 +7,31 @@
   (gijzelaerr/s7commplus-python#11). `session_role` in the connect options asks for a role; 1 is the old behaviour.
 - `s7commplus_read_identification` works on a CPU with no project loaded. Such a CPU answers the I&M1 to I&M3 reads with empty
   records, which was an error; their fields are now unset (gijzelaerr/s7commplus-python#352).
+- New, as in s7commplus-python (gijzelaerr/s7commplus-python#357 to #365), in `s7commplus/program.h` unless it says
+  otherwise, and as methods of the C++ `Client`:
+  - `s7commplus_variable_retain()`, `_accessible()`, `_writable()` and `_visible()` (`typeinfo.h`) say whether a tag is
+    retentive and what an HMI may do with it. `S7COMMPLUS_BLOCK_SFB` and `S7COMMPLUS_BLOCK_SFC` find system blocks, and
+    `s7commplus_program_object_is_failsafe()` and `s7commplus_block_properties.is_failsafe` mark safety blocks.
+  - `s7commplus_read_cycle_time()`, `s7commplus_read_memory_usage()` and `s7commplus_read_communication_limits()`.
+  - `s7commplus_take_snapshot()` reads every value of a data block at once; `s7commplus_load_snapshot()` and
+    `s7commplus_reset_to_start_values()` write a snapshot or the start values back. They need `session_role` 1, and no
+    S7-1200 is known to accept them.
+  - `s7commplus_read_text_lists()`, `s7commplus_read_languages()`, `s7commplus_read_alarm_texts()` and
+    `s7commplus_read_alarm_classes()` read the texts the PLC holds, `s7commplus_decode_alarm_hmi_info()` the class and
+    priority of an alarm. `s7commplus_client_read_alarms_with()` and `s7commplus_client_receive_alarm_notification_with()`
+    fill in the texts of text lists.
+  - `s7commplus_read_program_structure()` reads the folders the blocks are in.
+  - `s7commplus_read_traces()`, `s7commplus_read_stored_traces()`, `s7commplus_create_trace()`,
+    `s7commplus_set_trace_enabled()`, `s7commplus_delete_trace()` and `s7commplus_delete_stored_trace()`, and
+    `s7commplus_create_block_watch()`, `s7commplus_receive_block_watch_result()` and `s7commplus_delete_block_watch()`.
+    Installing jobs was never run on a PLC.
+  - `s7commplus-cli` has commands for all of them, and `--session-role`.
+
+  *Upgrade note:* `s7commplus_variable`, `s7commplus_program_object` and `s7commplus_block_properties` have new fields, so
+  code that uses them must be compiled again.
+- Alarm texts of system diagnostics alarms, such as `@3W%d@`, are filled in, and `%x` shows a negative integer as the
+  unsigned number of its bytes.
+- An array with the flags 0x20 is read, as an S7-1500 sends its project languages.
 
 ## 0.3.0 (2026-12-25)
 

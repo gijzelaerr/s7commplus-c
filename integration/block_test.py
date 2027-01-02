@@ -71,6 +71,7 @@ def show(p: BlockProperties) -> str:
         number(p.db_type_number),
         text(p.datablock_type),
         number(p.type_info_rid),
+        "1" if p.is_failsafe else "0",
     ]
     return "|".join(fields)
 
@@ -107,7 +108,7 @@ def ident_es(rng: random.Random) -> str:
 
 
 def build_reply(rng: random.Random) -> tuple[bytes, int]:
-    rid = rng.choice([0x8A0E0028, 0x8A12003C, 0x8A320001])
+    rid = rng.choice([0x8A0E0028, 0x8A12003C, 0x8A320001, 0x8A200004, 0x8A210014])
     number = rng.randrange(1, 70)
     choices = [
         lambda: attribute(Ids.OBJECT_VARIABLE_TYPE_NAME, bytes([0, DataType.WSTRING, 5]) + rng.choice([b"DB_40", b"D\x00B\x00x", b"\xff\xfeab"])),
@@ -137,7 +138,8 @@ def build_reply(rng: random.Random) -> tuple[bytes, int]:
     ]  # fmt: skip
     body = b"".join(rng.choice(choices)() for _ in range(rng.randrange(1, 14)))
     preamble = rng.choice([b"", b"\xa1\x00", rng.randbytes(3)])
-    obj = bytes([ElementID.START_OF_OBJECT]) + struct.pack(">I", rid) + encode_uint32_vlq(rng.choice(CLASSES)) + b"\x00\x00"
+    obj = bytes([ElementID.START_OF_OBJECT]) + struct.pack(">I", rid) + encode_uint32_vlq(rng.choice(CLASSES))
+    obj += encode_uint32_vlq(rng.choice([0, 2, 0x40000000])) + b"\x00"
     return b"\x00" + preamble + obj + body + bytes([ElementID.TERMINATING_OBJECT]) + struct.pack(">I", 0), rid
 
 

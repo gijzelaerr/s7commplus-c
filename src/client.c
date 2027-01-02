@@ -8,9 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "block_internal.h"
 #include "buffer.h"
+#include "client_internal.h"
 #include "crypto.h"
 #include "device.h"
+#include "s7commplus/program.h"
 #include "s7commplus/values.h"
 #include "keyed.h"
 #include "s7commplus/legitimation.h"
@@ -123,7 +126,10 @@ struct s7commplus_client {
     char error[256];
     /* Subscriptions of the session. */
     frame_queue notifications;       /* notifications met while waiting for a reply */
-    frame_queue alarm_notifications; /* alarm notifications met while waiting for data ones */
+    frame_queue alarm_notifications; /* alarm notifications met while waiting for other ones */
+    frame_queue watch_notifications; /* block watch reports met while waiting for other ones */
+    s7cp_block_watch *watches;
+    size_t watch_count;
     data_subscription *subscriptions;
     size_t subscription_count;
     uint8_t subscription_change_counter;
@@ -163,7 +169,7 @@ struct s7commplus_client {
     uint64_t generation;
     subscription_spec *lost; /* data subscriptions of an ended session, for resubscribe */
     size_t lost_count;
-    int alarms_lost; /* an ended session had alarm subscriptions */
+    int alarms_lost; /* an ended session had alarm subscriptions or block watches */
 };
 
 static s7commplus_status fail(s7commplus_client *client, s7commplus_status status, const char *format, ...) {
@@ -304,12 +310,16 @@ static void free_subscription(data_subscription *subscription) {
 static void clear_subscriptions(s7commplus_client *client) {
     frame_queue_clear(&client->notifications);
     frame_queue_clear(&client->alarm_notifications);
+    frame_queue_clear(&client->watch_notifications);
     for (size_t index = 0; index < client->subscription_count; index++) {
         data_subscription *subscription = &client->subscriptions[index];
         if (subscription->spec.items != NULL) keep_lost(client, &subscription->spec);
         free_subscription(subscription);
     }
-    if (client->alarm_count > 0) client->alarms_lost = 1;
+    if (client->alarm_count > 0 || client->watch_count > 0) client->alarms_lost = 1;
+    free(client->watches);
+    client->watches = NULL;
+    client->watch_count = 0;
     free(client->subscriptions);
     client->subscriptions = NULL;
     client->subscription_count = 0;
@@ -1590,14 +1600,15 @@ s7commplus_status s7commplus_client_reconnect(s7commplus_client *client) {
 }
 
 /* Reconnect for the retry of an auto-reconnecting read that ended with `*status`; 1 to retry. */
-static int recover_dropped_connection(s7commplus_client *client, s7commplus_status *status) {
+int s7cp_client_recover(s7commplus_client *client, s7commplus_status *status) {
     if (*status != S7COMMPLUS_ERR_IO && *status != S7COMMPLUS_ERR_CLOSED && *status != S7COMMPLUS_ERR_NOT_CONNECTED) {
         return 0;
     }
     if (!client->has_saved_options) return 0;
-    if (client->subscription_count > 0 || client->lost_count > 0 || client->alarm_count > 0 || client->alarms_lost) {
+    if (client->subscription_count > 0 || client->lost_count > 0 || client->alarm_count > 0 ||
+        client->watch_count > 0 || client->alarms_lost) {
         fail(client, *status,
-             "connection lost while data or alarm subscriptions depend on the session; auto-reconnect does not "
+             "connection lost while subscriptions or block watches depend on the session; auto-reconnect does not "
              "rebuild it silently: call reconnect(), then resubscribe() (or forget_lost_subscriptions()) and "
              "create alarm subscriptions again");
         return 0;
@@ -1610,25 +1621,13 @@ static int recover_dropped_connection(s7commplus_client *client, s7commplus_stat
     return *status == S7COMMPLUS_OK;
 }
 
-/* Starts an auto-reconnecting read: 1 when this call is the outermost one and must run
- * the read through RETRY_READ, 0 when the read just runs. */
-static int retry_begin(s7commplus_client *client) {
+int s7cp_client_retry_begin(s7commplus_client *client) {
     if (!client->auto_reconnect || client->retrying) return 0;
     client->retrying = 1;
     return 1;
 }
 
-/* At the top of a read that auto-reconnect retries: runs `call` (the function itself, which
- * then runs its body), and once more on a new session when it lost the connection. */
-#define RETRY_READ(client, call)                                                                                     \
-    do {                                                                                                             \
-        if (retry_begin(client)) {                                                                                   \
-            s7commplus_status retry_status_ = (call);                                                                \
-            if (recover_dropped_connection((client), &retry_status_)) retry_status_ = (call);                        \
-            (client)->retrying = 0;                                                                                  \
-            return retry_status_;                                                                                    \
-        }                                                                                                            \
-    } while (0)
+void s7cp_client_retry_end(s7commplus_client *client) { client->retrying = 0; }
 
 void s7commplus_client_set_auto_reconnect(s7commplus_client *client, int enabled) {
     client->auto_reconnect = enabled != 0;
@@ -2194,64 +2193,67 @@ static s7commplus_status explore_block(s7commplus_client *client, uint32_t rid, 
     return S7COMMPLUS_OK;
 }
 
-static int block_class(s7commplus_block_type type, uint32_t class_id) {
-    switch (type) {
-    case S7COMMPLUS_BLOCK_DB: return class_id == 2574u || class_id == 4600u;
-    case S7COMMPLUS_BLOCK_FB: return class_id == 2578u;
-    case S7COMMPLUS_BLOCK_FC: return class_id == 2579u;
-    case S7COMMPLUS_BLOCK_OB: return class_id == 2640u || class_id == 2647u;
+static const char *const BLOCK_TYPES[] = {"DB", "FB", "FC", "OB", "SFB", "SFC"};
+#define BLOCK_TYPE_COUNT (sizeof BLOCK_TYPES / sizeof BLOCK_TYPES[0])
+
+int s7cp_find_block(const s7commplus_program_object *objects, size_t count, s7commplus_block_type type, const char *name,
+                    uint32_t number, uint32_t *rid) {
+    if (type == S7COMMPLUS_BLOCK_DB && name == NULL) {
+        *rid = S7CP_ID_DB_ACCESS_AREA_BASE | number;
+        return 1;
+    }
+    for (int system = 0; system < 2; system++) {
+        for (size_t i = 0; i < count; i++) {
+            const s7commplus_program_object *object = &objects[i];
+            int match;
+            if (type == S7COMMPLUS_BLOCK_DB) {
+                match = s7commplus_program_object_is_datablock(object);
+            } else {
+                const char *found = s7cp_block_type_name(object->class_id, object->rid);
+                if (found != NULL && system) found = *found == 'S' ? found + 1 : "";
+                match = found != NULL && strcmp(found, BLOCK_TYPES[type]) == 0;
+            }
+            if (!match) continue;
+            if (name != NULL ? strcmp(object->name, name) == 0 : object->has_block_number && object->block_number == number) {
+                *rid = object->rid;
+                return 1;
+            }
+        }
     }
     return 0;
 }
 
-static const char *block_type_name(s7commplus_block_type type) {
-    static const char *const NAMES[] = {"DB", "FB", "FC", "OB"};
-    return (unsigned)type < 4 ? NAMES[type] : "?";
-}
-
-/* Find a block among the program objects by name (or, when name is NULL, number). */
+/* Find a block of the program by name or, when `name` is NULL, by number. */
 static s7commplus_status find_block(s7commplus_client *client, s7commplus_block_type type, const char *name,
                                     uint32_t number, uint32_t *rid) {
     s7commplus_program_object *objects = NULL;
     size_t count = 0;
-    S7CP_TRY(type == S7COMMPLUS_BLOCK_DB ? s7commplus_list_datablocks(client, &objects, &count)
-                                         : s7commplus_program_objects(client, &objects, &count));
-    int found = 0;
-    for (size_t i = 0; i < count && !found; i++) {
-        const s7commplus_program_object *object = &objects[i];
-        int match = type == S7COMMPLUS_BLOCK_DB ? s7commplus_program_object_is_datablock(object)
-                                                : block_class(type, object->class_id);
-        if (match && name != NULL) match = strcmp(object->name, name) == 0;
-        else if (match) match = object->has_block_number && object->block_number == number;
-        if (match) {
-            *rid = object->rid;
-            found = 1;
-        }
-    }
+    if (type != S7COMMPLUS_BLOCK_DB || name != NULL) S7CP_TRY(s7commplus_program_objects(client, &objects, &count));
+    int found = s7cp_find_block(objects, count, type, name, number, rid);
     s7commplus_program_objects_free(objects, count);
     if (found) return S7COMMPLUS_OK;
-    if (name != NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no %s named %s", block_type_name(type), name);
-    return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no %s numbered %u", block_type_name(type), (unsigned)number);
+    if (name != NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no %s named %s", BLOCK_TYPES[type], name);
+    return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no %s numbered %u", BLOCK_TYPES[type], (unsigned)number);
 }
 
 s7commplus_status s7commplus_block_properties_by_number(s7commplus_client *client, s7commplus_block_type type,
                                                         uint32_t number, s7commplus_block_properties *properties) {
-    if (properties == NULL || (unsigned)type > S7COMMPLUS_BLOCK_OB) {
+    if (properties == NULL || (unsigned)type >= BLOCK_TYPE_COUNT) {
         return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no block type or no place for the properties");
     }
     memset(properties, 0, sizeof *properties);
     if (number == 0 || number > 0xffffu) {
-        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "%s number %u is not 1 to 65535", block_type_name(type),
+        return fail(client, S7COMMPLUS_ERR_ARGUMENT, "%s number %u is not 1 to 65535", BLOCK_TYPES[type],
                     (unsigned)number);
     }
-    uint32_t rid = S7CP_ID_DB_ACCESS_AREA_BASE | number;
-    if (type != S7COMMPLUS_BLOCK_DB) S7CP_TRY(find_block(client, type, NULL, number, &rid));
+    uint32_t rid;
+    S7CP_TRY(find_block(client, type, NULL, number, &rid));
     return explore_block(client, rid, properties);
 }
 
 s7commplus_status s7commplus_block_properties_by_name(s7commplus_client *client, s7commplus_block_type type,
                                                       const char *name, s7commplus_block_properties *properties) {
-    if (properties == NULL || name == NULL || (unsigned)type > S7COMMPLUS_BLOCK_OB) {
+    if (properties == NULL || name == NULL || (unsigned)type >= BLOCK_TYPE_COUNT) {
         return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no block type, name or place for the properties");
     }
     memset(properties, 0, sizeof *properties);
@@ -2291,6 +2293,14 @@ s7commplus_status s7commplus_get_comments(s7commplus_client *client, size_t max_
 
 int s7commplus_program_object_is_datablock(const s7commplus_program_object *object) {
     return (object->class_id == ID_DB_CLASS || object->class_id == ID_TECHNOLOGY_OBJECT_CLASS) && (object->rid >> 16) == 0x8a0eu;
+}
+
+const char *s7commplus_program_object_block_type(const s7commplus_program_object *object) {
+    return s7cp_block_type_name(object->class_id, object->rid);
+}
+
+int s7commplus_program_object_is_failsafe(const s7commplus_program_object *object) {
+    return (object->class_flags & S7CP_CLASS_FLAG_FAILSAFE) != 0;
 }
 
 uint32_t s7commplus_program_object_number(const s7commplus_program_object *object) {
@@ -2875,6 +2885,25 @@ static s7commplus_status next_notification_frame(s7commplus_client *client, int6
     }
 }
 
+/* Keep a notification that its receiver did not ask for: route one of a data subscription and
+ * queue one of a block watch. `*kept` is 0 when it is of neither. */
+static s7commplus_status keep_notification(s7commplus_client *client, const s7cp_buf *frame, uint32_t id, int *kept) {
+    data_subscription *subscription = find_subscription(client, id);
+    s7cp_block_watch watch;
+    *kept = 1;
+    if (subscription != NULL) {
+        s7commplus_notification *decoded = NULL;
+        s7commplus_status status = s7cp_decode_notification(frame->data, frame->size, 1, &decoded, NULL);
+        if (status == S7COMMPLUS_OK) return route(client, subscription, decoded);
+        return fail(client, status, "malformed notification of subscription 0x%lx", (unsigned long)id);
+    }
+    if (s7cp_client_find_watch(client, id, &watch)) {
+        return frame_queue_push(&client->watch_notifications, frame->data, frame->size);
+    }
+    *kept = 0;
+    return S7COMMPLUS_OK;
+}
+
 static int64_t notification_deadline(const s7commplus_client *client, int timeout_ms) {
     return s7cp_now_ms() + (timeout_ms >= 0 ? timeout_ms : client->timeout_ms);
 }
@@ -2894,18 +2923,10 @@ s7commplus_status s7commplus_client_receive_notification(s7commplus_client *clie
         S7CP_TRY(next_notification_frame(client, deadline, &frame));
         uint32_t id = 0;
         s7commplus_notification_subscription_id(frame.data, frame.size, &id);
-        data_subscription *subscription = find_subscription(client, id);
-        s7commplus_status status = S7COMMPLUS_OK;
-        if (subscription == NULL && find_id(client->alarm_ids, client->alarm_count, id) >= 0) {
+        int kept;
+        s7commplus_status status = keep_notification(client, &frame, id, &kept);
+        if (!kept && find_id(client->alarm_ids, client->alarm_count, id) >= 0) {
             status = frame_queue_push(&client->alarm_notifications, frame.data, frame.size);
-        } else if (subscription != NULL) {
-            s7commplus_notification *decoded = NULL;
-            status = s7cp_decode_notification(frame.data, frame.size, 1, &decoded, NULL);
-            if (status != S7COMMPLUS_OK) {
-                fail(client, status, "malformed notification of subscription 0x%lx", (unsigned long)id);
-            } else {
-                status = route(client, subscription, decoded);
-            }
         } /* else: a notification of a deleted subscription */
         s7cp_buf_free(&frame);
         if (status != S7COMMPLUS_OK) return status;
@@ -3002,6 +3023,14 @@ s7commplus_status s7commplus_client_delete_alarm_subscription(s7commplus_client 
 s7commplus_status s7commplus_client_receive_alarm_notification(s7commplus_client *client, const uint32_t *language_ids,
                                                                size_t language_count, int timeout_ms,
                                                                s7commplus_alarm_notification **notification) {
+    return s7commplus_client_receive_alarm_notification_with(client, language_ids, language_count, NULL, timeout_ms,
+                                                             notification);
+}
+
+s7commplus_status s7commplus_client_receive_alarm_notification_with(s7commplus_client *client,
+                                                                    const uint32_t *language_ids, size_t language_count,
+                                                                    const s7commplus_text_lists *lists, int timeout_ms,
+                                                                    s7commplus_alarm_notification **notification) {
     if (notification == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no result pointer");
     *notification = NULL;
     if (!s7commplus_client_connected(client)) return fail(client, S7COMMPLUS_ERR_NOT_CONNECTED, "not connected");
@@ -3013,17 +3042,11 @@ s7commplus_status s7commplus_client_receive_alarm_notification(s7commplus_client
         }
         uint32_t id = 0;
         s7commplus_notification_subscription_id(frame.data, frame.size, &id);
-        data_subscription *subscription = find_subscription(client, id);
-        s7commplus_status status = S7COMMPLUS_OK;
-        int done = 0;
-        if (subscription != NULL) {
-            s7commplus_notification *decoded = NULL;
-            status = s7cp_decode_notification(frame.data, frame.size, 1, &decoded, NULL);
-            if (status == S7COMMPLUS_OK) status = route(client, subscription, decoded);
-            else fail(client, status, "malformed notification of subscription 0x%lx", (unsigned long)id);
-        } else if (find_id(client->retired_alarm_ids, client->retired_alarm_count, id) < 0) {
-            status = s7cp_decode_alarm_notification(frame.data, frame.size, 1, language_ids, language_count, notification,
-                                                    NULL);
+        int done = 0, kept;
+        s7commplus_status status = keep_notification(client, &frame, id, &kept);
+        if (!kept && find_id(client->retired_alarm_ids, client->retired_alarm_count, id) < 0) {
+            status = s7cp_decode_alarm_notification(frame.data, frame.size, 1, language_ids, language_count, lists,
+                                                    notification, NULL);
             if (status != S7COMMPLUS_OK) fail(client, status, "malformed alarm notification");
             done = 1;
         }
@@ -3034,6 +3057,12 @@ s7commplus_status s7commplus_client_receive_alarm_notification(s7commplus_client
 
 s7commplus_status s7commplus_client_read_alarms(s7commplus_client *client, const uint32_t *language_ids,
                                                 size_t language_count, s7commplus_alarms **alarms) {
+    return s7commplus_client_read_alarms_with(client, language_ids, language_count, NULL, alarms);
+}
+
+s7commplus_status s7commplus_client_read_alarms_with(s7commplus_client *client, const uint32_t *language_ids,
+                                                     size_t language_count, const s7commplus_text_lists *lists,
+                                                     s7commplus_alarms **alarms) {
     if (alarms == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no result pointer");
     *alarms = NULL;
     s7cp_buf payload, answer;
@@ -3089,7 +3118,7 @@ s7commplus_status s7commplus_client_read_alarms(s7commplus_client *client, const
         if (result == NULL) {
             status = fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
         } else {
-            status = s7cp_alarms_from_trees(trees, tree_count, language_ids, language_count, &result->alarms,
+            status = s7cp_alarms_from_trees(trees, tree_count, language_ids, language_count, lists, &result->alarms,
                                             &result->count);
             if (status == S7COMMPLUS_OK) *alarms = result;
             else {
@@ -3103,6 +3132,99 @@ s7commplus_status s7commplus_client_read_alarms(s7commplus_client *client, const
     s7cp_buf_free(&answer);
     return status;
 }
+
+/* --- Block watches --- */
+
+s7commplus_status s7cp_client_add_watch(s7commplus_client *client, s7cp_block_watch watch) {
+    s7cp_block_watch *grown = realloc(client->watches, (client->watch_count + 1) * sizeof *grown);
+    if (grown == NULL) return fail(client, S7COMMPLUS_ERR_NO_MEMORY, "out of memory");
+    client->watches = grown;
+    grown[client->watch_count++] = watch;
+    remove_id(client->retired_alarm_ids, &client->retired_alarm_count, watch.id); /* the PLC reuses freed ids */
+    return S7COMMPLUS_OK;
+}
+
+int s7cp_client_find_watch(const s7commplus_client *client, uint32_t id, s7cp_block_watch *watch) {
+    for (size_t index = 0; index < client->watch_count; index++) {
+        if (client->watches[index].id == id) {
+            *watch = client->watches[index];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void s7cp_client_forget_watch(s7commplus_client *client, uint32_t id) {
+    for (size_t index = 0; index < client->watch_count; index++) {
+        if (client->watches[index].id != id) continue;
+        client->watches[index] = client->watches[--client->watch_count];
+        drop_alarm_frames(&client->watch_notifications, id);
+        /* Without memory for it, a late report only reaches the alarm receiver as malformed. */
+        (void)add_id(&client->retired_alarm_ids, &client->retired_alarm_count, id);
+        return;
+    }
+}
+
+s7commplus_status s7cp_client_next_watch_frame(s7commplus_client *client, uint32_t id, int timeout_ms, s7cp_buf *frame) {
+    for (size_t index = 0; index < client->watch_notifications.count; index++) {
+        frame_queue *queue = &client->watch_notifications;
+        uint32_t frame_id = 0;
+        s7commplus_notification_subscription_id(queue->frames[index].data, queue->frames[index].size, &frame_id);
+        if (frame_id != id) continue;
+        *frame = queue->frames[index];
+        memmove(queue->frames + index, queue->frames + index + 1, (queue->count - index - 1) * sizeof *queue->frames);
+        queue->count--;
+        return S7COMMPLUS_OK;
+    }
+    int64_t deadline = notification_deadline(client, timeout_ms);
+    for (;;) {
+        S7CP_TRY(next_notification_frame(client, deadline, frame));
+        uint32_t frame_id = 0;
+        s7commplus_notification_subscription_id(frame->data, frame->size, &frame_id);
+        if (frame_id == id) return S7COMMPLUS_OK;
+        int kept;
+        s7commplus_status status = keep_notification(client, frame, frame_id, &kept);
+        if (!kept && find_id(client->alarm_ids, client->alarm_count, frame_id) >= 0) {
+            status = frame_queue_push(&client->alarm_notifications, frame->data, frame->size);
+        }
+        s7cp_buf_free(frame);
+        if (status != S7COMMPLUS_OK) return status;
+    }
+}
+
+/* --- What src/client_program.c needs --- */
+
+s7commplus_status s7cp_client_fail(s7commplus_client *client, s7commplus_status status, const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(client->error, sizeof client->error, format, arguments);
+    va_end(arguments);
+    return status;
+}
+
+s7commplus_status s7cp_client_refused(s7commplus_client *client, uint64_t return_value, const char *what) {
+    client->last_return_value = return_value;
+    return fail(client, S7COMMPLUS_ERR_PLC, "the PLC refused the %s (return value 0x%016llx)", what,
+                (unsigned long long)return_value);
+}
+
+s7commplus_status s7cp_client_request(s7commplus_client *client, uint16_t function, const s7cp_buf *payload,
+                                      size_t integrity_tail, s7cp_buf *reply) {
+    return request(client, function, payload, integrity_tail, reply);
+}
+
+int s7cp_client_error_reply(const s7commplus_client *client) { return client->last_reply_function == S7CP_FN_ERROR; }
+
+uint8_t s7cp_client_qualifier_version(const s7commplus_client *client) { return data_qualifier_version(client); }
+
+size_t s7cp_client_request_size(const s7commplus_client *client, size_t payload_size) {
+    /* a SessionKey session puts a length and a digest before the request */
+    return payload_size + request_overhead(client) + (client->session_key_active ? 33 : 0);
+}
+
+size_t s7cp_client_request_limit(const s7commplus_client *client) { return client->max_request_bytes; }
+
+uint32_t s7cp_client_subscription_container(const s7commplus_client *client) { return client->subscription_container_id; }
 
 /* --- The CPU: operating state, clock and identification --- */
 
@@ -3559,6 +3681,7 @@ static const s7commplus_variable *find_tag(const s7commplus_client *client, cons
 }
 
 s7commplus_status s7commplus_resolve_tag(s7commplus_client *client, const char *name, const s7commplus_variable **tag) {
+    *tag = NULL;
     if (name == NULL) return fail(client, S7COMMPLUS_ERR_ARGUMENT, "no tag name");
     if (client->catalog_count == 0) S7CP_TRY(s7commplus_refresh_tag_catalog(client));
     const s7commplus_variable *found = find_tag(client, name);
