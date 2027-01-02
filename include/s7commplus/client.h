@@ -35,11 +35,14 @@ typedef struct s7commplus_connect_options {
     int timeout_ms;              /**< TCP connect and the whole handshake; 0: 5000 */
     int request_timeout_ms;      /**< each request after the handshake; 0: timeout_ms */
     const char *remote_tsap;     /**< called TSAP; NULL: "SIMATIC-ROOT-HMI" */
-    int use_tls;                 /**< InitSSL, then TLS inside COTP (V2 and V3 PLCs) */
+    int use_tls;                 /**< InitSSL, then TLS inside COTP (V2 and V3 PLCs). Needs tls_ca_file,
+                                      tls_cert_fingerprint or tls_allow_untrusted */
     const char *tls_ca_file;     /**< PEM; verifies the PLC certificate and host name when set */
     const char *tls_cert_file;   /**< PEM client certificate, with tls_key_file */
     const char *tls_key_file;
     const char *tls_cert_fingerprint; /**< expected SHA-256 of the PLC certificate, hex (":", "-", " " allowed) */
+    int tls_allow_untrusted;     /**< accept any certificate when there is no CA file and no fingerprint; someone on the
+                                      network can then pose as the PLC and read the password */
     const char *password;        /**< legitimate with it after connecting: over TLS, or with a V1 SessionKey */
     const char *username;        /**< with password: a UMAC user of the new exchange; NULL or "" for the access-level password */
     /** V1 SessionKey (S7-1200/1500 without TLS): the public key "FF:HHHHHHHHHHHHHHHH" to use

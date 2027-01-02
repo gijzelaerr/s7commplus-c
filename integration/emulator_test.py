@@ -185,7 +185,7 @@ def case_v1() -> None:
         if EXAMPLE:
             run_example(server.port)
         # TLS against a plain V1 emulator fails cleanly.
-        run(server.port, "info", tls=["--tls", "--timeout", "2000"], expect=1)
+        run(server.port, "info", tls=["--insecure", "--timeout", "2000"], expect=1)
     finally:
         server.stop()
 
@@ -328,14 +328,21 @@ def case_v2_tls() -> None:
         server = make_server(ProtocolVersion.V2)
         server.start(host="127.0.0.1", port=0, use_tls=True, tls_cert=cert, tls_key=key)
         try:
-            check_reads_and_writes(server.port, server, tls=["--tls"], version=2)
-            check_cpu(server.port, server, tls=["--tls"], python_tls=cert)
+            check_reads_and_writes(server.port, server, tls=["--tls", "--pin", fingerprint], version=2)
+            check_cpu(server.port, server, tls=["--tls", "--pin", fingerprint], python_tls=cert)
             if EXAMPLE:
-                run_example(server.port, "--tls")
+                run_example(server.port, fingerprint)
             # Verified against the CA and the host name, and pinned.
             assert run(server.port, "read", "1", "0", "2", tls=["--tls", "--ca", cert]) == ["0001"]
             assert run(server.port, "read", "1", "0", "2", tls=["--tls", "--pin", fingerprint]) == ["0001"]
             run(server.port, "info", tls=["--tls", "--pin", "00" * 32], expect=1)
+            # Without a CA or a pin it connects only when told to accept any certificate.
+            refused = subprocess.run([CLI, "--tls", "127.0.0.1", str(server.port), "info"], capture_output=True, text=True, timeout=TIMEOUT)
+            assert refused.returncode == 1 and "tls_allow_untrusted" in refused.stderr, refused.stderr
+            accepted = subprocess.run([CLI, "--insecure", "127.0.0.1", str(server.port), "info"], capture_output=True, text=True, timeout=TIMEOUT)
+            assert accepted.returncode == 0, accepted.stderr
+            assert "warning: --insecure" in accepted.stderr and fingerprint.replace(":", "") in accepted.stderr, accepted.stderr
+            run(server.port, "info", tls=["--insecure", "--pin", "00" * 32], expect=1)
             # A V2 PLC refuses a session without TLS.
             run(server.port, "info", expect=1)
         finally:
@@ -345,8 +352,8 @@ def case_v2_tls() -> None:
 def case_legitimation() -> None:
     """Password legitimation against an emulator that starts each session at HMI access (3)."""
     with tempfile.TemporaryDirectory() as directory:
-        cert, key, _ = certificates(Path(directory))
-        tls = ["--tls"]
+        cert, key, fingerprint = certificates(Path(directory))
+        tls = ["--tls", "--pin", fingerprint]
         for device, username in [
             ("1;6ES7 512-1DK01-0AB0 ;V2.9", ""),  # legacy: SHA-1 XOR
             ("1;6ES7 512-1DK01-0AB0 ;V3.1", ""),  # new, with the access-level password
@@ -649,12 +656,12 @@ def case_subscriptions() -> None:
         return
     # V2 over TLS: requests and the credit SetVariable carry IntegrityIds.
     with tempfile.TemporaryDirectory() as directory:
-        cert, key, _ = certificates(Path(directory))
+        cert, key, fingerprint = certificates(Path(directory))
         server = Server(protocol_version=ProtocolVersion.V2)
         db = server.register_symbolic_db(1, bytearray(16), 0x90000001, b"", {(2,): ("Int", 0, 0)})
         server.start(host="127.0.0.1", port=0, use_tls=True, tls_cert=cert, tls_key=key)
         try:
-            check_subscriptions(server.port, db, tls=["--tls"])
+            check_subscriptions(server.port, db, tls=["--tls", "--pin", fingerprint])
         finally:
             server.stop()
 

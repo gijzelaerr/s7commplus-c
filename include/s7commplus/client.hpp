@@ -94,6 +94,7 @@ struct ConnectOptions {
     std::string tls_cert_file;
     std::string tls_key_file;
     std::string tls_cert_fingerprint;  ///< hex SHA-256 of the PLC certificate
+    bool tls_allow_untrusted = false;  ///< accept any certificate without a CA file or fingerprint; see the C options
     std::optional<std::string> password;  ///< legitimate with it after connecting (TLS or V1 SessionKey)
     std::string username;                 ///< with password: a UMAC user (new exchange only)
     /// V1 SessionKey: the public key "FF:HHHHHHHHHHHHHHHH" of a PLC that names only its key
@@ -207,6 +208,7 @@ public:
         c.tls_cert_file = optional(options.tls_cert_file);
         c.tls_key_file = optional(options.tls_key_file);
         c.tls_cert_fingerprint = optional(options.tls_cert_fingerprint);
+        c.tls_allow_untrusted = options.tls_allow_untrusted ? 1 : 0;
         c.password = options.password ? options.password->c_str() : nullptr;
         c.username = optional(options.username);
         c.session_key_fingerprint = optional(options.session_key_fingerprint);
